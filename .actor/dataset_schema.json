@@ -1,0 +1,48 @@
+{
+  "actorSpecification": 1,
+  "fields": {},
+  "views": {
+    "overview": {
+      "title": "Qualified UGC Leads",
+      "transformation": {
+        "fields": [
+          "company_name",
+          "website",
+          "qualification_score",
+          "qualification_status",
+          "icp_tier",
+          "icp_excluded",
+          "confidence",
+          "industry",
+          "decision_maker",
+          "decision_maker_title",
+          "business_email",
+          "email_verification_status",
+          "personalization_angle",
+          "email_opening",
+          "review_required"
+        ]
+      },
+      "display": {
+        "component": "table",
+        "properties": {
+          "company_name": { "label": "Company", "format": "text" },
+          "website": { "label": "Website", "format": "link" },
+          "qualification_score": { "label": "Score", "format": "number" },
+          "qualification_status": { "label": "Status", "format": "text" },
+          "icp_tier": { "label": "ICP Tier", "format": "text" },
+          "icp_excluded": { "label": "Excluded", "format": "boolean" },
+          "confidence": { "label": "Confidence", "format": "text" },
+          "industry": { "label": "Industry", "format": "text" },
+          "decision_maker": { "label": "Decision Maker", "format": "text" },
+          "decision_maker_title": { "label": "Title", "format": "text" },
+          "business_email": { "label": "Email", "format": "text" },
+          "email_verification_status": { "label": "Email Status", "format": "text" },
+          "personalization_angle": { "label": "Outreach Angle", "format": "text" },
+          "email_opening": { "label": "Draft Email Opening", "format": "text" },
+          "review_required": { "label": "Review Needed", "format": "boolean" }
+        }
+      }
+    }
+  }
+}

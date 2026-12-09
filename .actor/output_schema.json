@@ -1,0 +1,32 @@
+{
+  "actorOutputSchemaVersion": 1,
+  "title": "UGC Lead Qualifier Output",
+  "description": "Downloadable qualified leads CSV, full leads CSV, JSON summary report, and structured Apify Dataset.",
+  "type": "object",
+  "properties": {
+    "allLeadsCsv": {
+      "type": "string",
+      "title": "Download All Processed Leads (CSV)",
+      "description": "Complete sorted CSV of all processed companies (including manual review, low priority, and incomplete records) with preserved original input fields.",
+      "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/OUTPUT.csv"
+    },
+    "qualifiedLeadsCsv": {
+      "type": "string",
+      "title": "Download Qualified Leads Only (CSV)",
+      "description": "Filtered CSV containing only non-excluded leads meeting or exceeding minQualificationScore.",
+      "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/QUALIFIED_LEADS.csv"
+    },
+    "runSummary": {
+      "type": "string",
+      "title": "Run Summary & Usage Report (JSON)",
+      "description": "Metrics on deduplication, ICP exclusions, qualification buckets, Gemini token usage, and estimated cost.",
+      "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/RUN_SUMMARY.json"
+    },
+    "dataset": {
+      "type": "string",
+      "title": "Structured JSON Results (Dataset)",
+      "description": "All processed leads sorted highest qualification score first.",
+      "template": "{{links.apiDefaultDatasetUrl}}/items"
+    }
+  }
+}

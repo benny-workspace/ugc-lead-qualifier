@@ -1,0 +1,196 @@
+{
+  "title": "UGC Lead Qualifier Input",
+  "description": "Run upstream Y Combinator scrapers first (companies + growth hiring jobs), pass existing Apify Dataset IDs from your MCP connectors, or provide a CSV (URL / Key-Value Store / pasted text). Enriches public websites, qualifies against Katie's US B2C UGC agency ICP using Gemini AI, and exports downloadable CSV + JSON.",
+  "type": "object",
+  "schemaVersion": 1,
+  "properties": {
+    "runUpstreamScrapers": {
+      "title": "Step 1: Run Apify YC Scrapers First",
+      "type": "boolean",
+      "description": "When enabled, calls upstream Apify Actors (michael.g/y-combinator-scraper and optionally parsebird/yc-jobs-scraper) BEFORE enriching and qualifying leads. Keep disabled if uploading a CSV or passing Dataset IDs from prior MCP runs to save Apify credits.",
+      "default": false,
+      "sectionCaption": "1. Upstream YC Scrapers (Scrape First -> Then Qualify)",
+      "sectionDescription": "Connect michael.g/y-combinator-scraper and parsebird/yc-jobs-scraper directly, or pass Dataset IDs already produced via your Apify MCP connectors."
+    },
+    "ycDirectoryUrls": {
+      "title": "YC Directory Search URLs (michael.g/y-combinator-scraper)",
+      "type": "array",
+      "description": "Y Combinator directory URLs pre-filtered for Katie's US B2C ICP. Used only when 'Run Apify YC Scrapers First' is enabled.",
+      "editor": "stringList",
+      "default": [
+        "https://www.ycombinator.com/companies?industry=Consumer&regions=United%20States%20of%20America"
+      ]
+    },
+    "ycScraperMaxCompanies": {
+      "title": "Max Companies from YC Scraper",
+      "type": "integer",
+      "description": "Budget cap passed to michael.g/y-combinator-scraper per URL.",
+      "default": 10,
+      "minimum": 1,
+      "maximum": 200
+    },
+    "runYcJobsScraper": {
+      "title": "Also Run YC Jobs Scraper (parsebird/yc-jobs-scraper)",
+      "type": "boolean",
+      "description": "Scrapes Work at a Startup marketing/growth roles to detect verified growth-related hiring buying signals and cross-reference them onto companies.",
+      "default": true
+    },
+    "ycJobsKeywords": {
+      "title": "YC Jobs Growth Keywords",
+      "type": "array",
+      "description": "Keywords passed to parsebird/yc-jobs-scraper to spot growth/marketing/UGC hiring intent.",
+      "editor": "stringList",
+      "default": [
+        "growth",
+        "marketing",
+        "social",
+        "creator",
+        "content",
+        "ugc"
+      ]
+    },
+    "ycJobsBatches": {
+      "title": "YC Batches Filter (Optional)",
+      "type": "array",
+      "description": "Optional YC batches for parsebird/yc-jobs-scraper (e.g. W25, S24, W24). Leave empty for all batches.",
+      "editor": "stringList",
+      "default": []
+    },
+    "ycJobsMaxResults": {
+      "title": "Max Jobs from YC Jobs Scraper",
+      "type": "integer",
+      "description": "Budget cap passed to parsebird/yc-jobs-scraper.",
+      "default": 25,
+      "minimum": 1,
+      "maximum": 300
+    },
+    "ycCompaniesDatasetId": {
+      "title": "Existing YC Companies Dataset ID (from MCP / prior run)",
+      "type": "string",
+      "description": "Optional Apify Dataset ID produced by michael.g/y-combinator-scraper (e.g., via your MCP connector). Zero extra scraping cost.",
+      "editor": "textfield"
+    },
+    "ycJobsDatasetId": {
+      "title": "Existing YC Jobs Dataset ID (from MCP / prior run)",
+      "type": "string",
+      "description": "Optional Apify Dataset ID produced by parsebird/yc-jobs-scraper to join growth-hiring signals onto leads.",
+      "editor": "textfield"
+    },
+    "csvUrl": {
+      "title": "CSV Input URL or Key-Value Store Reference",
+      "type": "string",
+      "description": "Direct HTTPS URL to a CSV export, Apify Key-Value Store reference (kv://RECORD_KEY or kv://STORE_ID/RECORD_KEY), or local path when testing locally.",
+      "editor": "textfield",
+      "sectionCaption": "2. Manual CSV Input (Optional / Alternative to Upstream Scrapers)",
+      "sectionDescription": "Upload or paste CSV leads exported from any Apify Actor. Column names are auto-mapped."
+    },
+    "csvText": {
+      "title": "Pasted CSV Text (Small Batches)",
+      "type": "string",
+      "description": "Optional raw CSV text for quick batches or testing without hosting a file.",
+      "editor": "textarea"
+    },
+    "jobsCsvUrl": {
+      "title": "Optional YC Jobs CSV URL or KV Reference",
+      "type": "string",
+      "description": "Optional CSV exported from parsebird/yc-jobs-scraper to join growth-hiring signals onto CSV company leads.",
+      "editor": "textfield"
+    },
+    "jobsCsvText": {
+      "title": "Optional Pasted YC Jobs CSV Text",
+      "type": "string",
+      "description": "Optional pasted CSV rows from parsebird/yc-jobs-scraper.",
+      "editor": "textarea"
+    },
+    "maxCompanies": {
+      "title": "Maximum Companies Per Run",
+      "type": "integer",
+      "description": "Hard ceiling on deduplicated companies processed in a single run to protect Apify credits and Gemini quota.",
+      "default": 10,
+      "minimum": 1,
+      "maximum": 500,
+      "sectionCaption": "3. Qualification, ICP & Budget Controls"
+    },
+    "minQualificationScore": {
+      "title": "Minimum Qualification Score",
+      "type": "integer",
+      "description": "Threshold for qualified leads (all processed leads are still exported, sorted highest score first).",
+      "default": 75,
+      "minimum": 0,
+      "maximum": 100
+    },
+    "industryPreferences": {
+      "title": "Preferred Industries / ICP Verticals",
+      "type": "array",
+      "description": "Optional vertical priorities aligned with Katie's ICP (Primary: consumer AI, mobile apps, EdTech, productivity, social, wellness; Secondary: DTC, CPG).",
+      "editor": "stringList",
+      "default": [
+        "Consumer AI",
+        "Mobile Apps",
+        "EdTech",
+        "Productivity",
+        "Social",
+        "Wellness",
+        "DTC",
+        "CPG"
+      ]
+    },
+    "excludedCompanies": {
+      "title": "Excluded Companies (Past Clients & Known Competitors)",
+      "type": "array",
+      "description": "Company names or domains to automatically flag as excluded (past clients, competitors).",
+      "editor": "stringList",
+      "default": []
+    },
+    "maxPagesPerCompany": {
+      "title": "Maximum Website Pages Per Company",
+      "type": "integer",
+      "description": "Maximum public pages fetched per company (prioritizes homepage, product/pricing, about/team/careers).",
+      "default": 3,
+      "minimum": 1,
+      "maximum": 10
+    },
+    "maxConcurrency": {
+      "title": "Maximum Concurrent Requests",
+      "type": "integer",
+      "description": "Polite concurrency limit for website enrichment and evaluation.",
+      "default": 2,
+      "minimum": 1,
+      "maximum": 10
+    },
+    "maxEstimatedCostUsd": {
+      "title": "Estimated Spending Ceiling (USD)",
+      "type": "number",
+      "description": "Optional safety cap on estimated Gemini token + run compute spend. Stops processing new leads gracefully if reached.",
+      "default": 0.5,
+      "minimum": 0.01
+    },
+    "geminiModel": {
+      "title": "Gemini Model Identifier",
+      "type": "string",
+      "description": "Exact Gemini model ID to call via google-genai (never silently falls back to a paid model).",
+      "editor": "textfield",
+      "default": "gemini-2.5-flash",
+      "sectionCaption": "4. Gemini AI & Execution Mode"
+    },
+    "geminiApiKey": {
+      "title": "Gemini API Key (Optional Secret Override)",
+      "type": "string",
+      "description": "Optional secret input. Recommended: set GEMINI_API_KEY as an Apify Actor environment secret instead. Never logged.",
+      "editor": "textfield",
+      "isSecret": true
+    },
+    "disableAi": {
+      "title": "Disable Gemini AI Calls (Enrichment-Only Mode)",
+      "type": "boolean",
+      "description": "Skips all Gemini API calls while still performing CSV/YC ingestion, website enrichment, ICP exclusion checks, and contact extraction. Useful if free Gemini quota is unavailable.",
+      "default": false
+    },
+    "dryRun": {
+      "title": "Dry-Run Mode",
+      "type": "boolean",
+      "description": "Validates ingestion, normalization, deduplication, and budget estimates without fetching company websites or calling Gemini AI.",
+      "default": false
+    }
+  }
+}

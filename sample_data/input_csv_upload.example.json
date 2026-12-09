@@ -1,0 +1,23 @@
+{
+  "runUpstreamScrapers": false,
+  "csvUrl": "sample_data/real_10_companies.csv",
+  "maxCompanies": 10,
+  "minQualificationScore": 75,
+  "industryPreferences": [
+    "Consumer AI",
+    "Mobile Apps",
+    "EdTech",
+    "Productivity",
+    "Social",
+    "Wellness",
+    "DTC",
+    "CPG"
+  ],
+  "excludedCompanies": [],
+  "maxPagesPerCompany": 3,
+  "maxConcurrency": 2,
+  "maxEstimatedCostUsd": 0.50,
+  "geminiModel": "gemini-2.5-flash",
+  "disableAi": false,
+  "dryRun": false
+}

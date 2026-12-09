@@ -1,0 +1,29 @@
+{
+  "runUpstreamScrapers": true,
+  "ycDirectoryUrls": [
+    "https://www.ycombinator.com/companies?industry=Consumer&regions=United%20States%20of%20America"
+  ],
+  "ycScraperMaxCompanies": 10,
+  "runYcJobsScraper": true,
+  "ycJobsKeywords": ["growth", "marketing", "social", "creator", "content", "ugc"],
+  "ycJobsMaxResults": 25,
+  "maxCompanies": 10,
+  "minQualificationScore": 75,
+  "industryPreferences": [
+    "Consumer AI",
+    "Mobile Apps",
+    "EdTech",
+    "Productivity",
+    "Social",
+    "Wellness",
+    "DTC",
+    "CPG"
+  ],
+  "excludedCompanies": [],
+  "maxPagesPerCompany": 3,
+  "maxConcurrency": 2,
+  "maxEstimatedCostUsd": 0.50,
+  "geminiModel": "gemini-2.5-flash",
+  "disableAi": false,
+  "dryRun": false
+}
