@@ -386,3 +386,177 @@ def test_dry_run_and_max_companies_and_upstream_scrape_first(monkeypatch) -> Non
     assert dry_results[0].enrichment_status == "dry_run"
     assert dry_results[0].ai_evaluation_mode == "dry_run"
 
+
+def test_unified_5_actor_scrape_first_yc_crunchbase_producthunt_pipeline(monkeypatch) -> None:
+    """Verify all 5 upstream Apify Actors (2 YC + 2 Crunchbase + Product Hunt) run and merge cleanly."""
+    from src import upstream_scrapers
+
+    async def fake_call_all_5(actor_id: str, run_input: dict, timeout_secs: int = 180):
+        if actor_id == upstream_scrapers.YC_COMPANIES_ACTOR_ID:
+            return [
+                {
+                    "name": "PulseAI Wellness",
+                    "slug": "pulseai-wellness",
+                    "url": "https://www.ycombinator.com/companies/pulseai-wellness",
+                    "website": "https://pulseai.mock.test",
+                    "oneLiner": "AI daily recovery app for iOS",
+                    "batch": "W25",
+                    "industry": "Consumer",
+                    "location": "San Francisco, CA",
+                }
+            ]
+        if actor_id == upstream_scrapers.YC_JOBS_ACTOR_ID:
+            return [
+                {
+                    "title": "Head of Growth",
+                    "roleCategory": "Marketing",
+                    "companyName": "PulseAI Wellness",
+                    "companySlug": "pulseai-wellness",
+                    "location": "San Francisco, CA",
+                    "salaryRange": "$170k",
+                    "jobUrl": "https://www.workatastartup.com/jobs/888",
+                    "ycBatch": "W25",
+                    "website": "https://pulseai.mock.test",
+                }
+            ]
+        if actor_id == upstream_scrapers.CRUNCHBASE_MEMO23_ACTOR_ID:
+            return [
+                {
+                    "name": "PulseAI Wellness",
+                    "permalink": "pulseai-wellness",
+                    "website": "https://pulseai.mock.test",
+                    "totalFunding": 4200000,
+                    "lastFundingType": "Seed",
+                    "lastFundingAt": "2026-09-01",
+                    "investors": ["Y Combinator", "a16z Speedrun"],
+                    "techStack": ["TikTok Pixel", "RevenueCat"],
+                }
+            ]
+        if actor_id == upstream_scrapers.CRUNCHBASE_OMKAR_ACTOR_ID:
+            return [
+                {
+                    "id": "sunbeam-matcha",
+                    "name": "Sunbeam Matcha",
+                    "crunchbase_url": "https://www.crunchbase.com/organization/sunbeam-matcha",
+                    "website": "https://sunbeam.mock.test",
+                    "description": "Direct-to-consumer ceremonial matcha beverage brand.",
+                    "industries": ["DTC", "Food and Beverage"],
+                    "headquarters": "Austin, TX, United States",
+                    "funding_stage": "Seed",
+                    "email": "partnerships@sunbeam.mock.test",
+                }
+            ]
+        if actor_id == upstream_scrapers.PRODUCT_HUNT_ACTOR_ID:
+            return [
+                {
+                    "name": "PulseAI Wellness",
+                    "tagline": "AI daily recovery coach on iOS",
+                    "productHuntUrl": "https://www.producthunt.com/posts/pulseai-wellness",
+                    "website": "https://pulseai.mock.test",
+                    "launchDate": "2026-12-03",
+                    "upvoteCount": 510,
+                    "dailyRank": 1,
+                    "pricingType": "Freemium",
+                    "isFeatured": True,
+                    "isPromoted": False,
+                },
+                {
+                    "name": "StudyBuddy AI",
+                    "tagline": "Consumer AI flashcard and study app for college students",
+                    "productHuntUrl": "https://www.producthunt.com/posts/studybuddy-ai",
+                    "website": "https://studybuddy.mock.test",
+                    "launchDate": "2026-12-05",
+                    "upvoteCount": 420,
+                    "dailyRank": 3,
+                    "categories": ["EdTech", "Mobile Apps"],
+                    "pricingType": "Freemium",
+                    "isFeatured": True,
+                    "isPromoted": False,
+                    "team": [{"name": "Leo Gomez", "title": "Co-Founder & CEO", "twitterUrl": "https://x.com/leogomez"}],
+                },
+            ]
+        return []
+
+    monkeypatch.setattr(upstream_scrapers, "_call_upstream_actor", fake_call_all_5)
+
+    extra_routes = dict(MOCK_ROUTES)
+    extra_routes["https://sunbeam.mock.test/robots.txt"] = (200, "User-agent: *\nAllow: /\n", {"content-type": "text/plain"})
+    extra_routes["https://sunbeam.mock.test"] = (
+        200,
+        "<html><head><title>Sunbeam Matcha</title></head><body><h1>Shop Matcha</h1><p>Add to cart $29.00 free shipping across the USA.</p></body></html>",
+        {"content-type": "text/html"},
+    )
+    extra_routes["https://studybuddy.mock.test/robots.txt"] = (200, "User-agent: *\nAllow: /\n", {"content-type": "text/plain"})
+    extra_routes["https://studybuddy.mock.test"] = (
+        200,
+        "<html><head><title>StudyBuddy AI</title></head><body><h1>Ace Exams Faster</h1><p>Built for students in Boston, MA. Pro $6.99/mo.</p></body></html>",
+        {"content-type": "text/html"},
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        key = str(request.url).rstrip("/")
+        if key in extra_routes:
+            code, body, headers = extra_routes[key]
+            return httpx.Response(code, text=body, headers=headers)
+        return httpx.Response(404, text="Not found", headers={"content-type": "text/html"})
+
+    actor_input = ActorInput(
+        runUpstreamScrapers=True,
+        runYcCompaniesScraper=True,
+        runYcJobsScraper=True,
+        runCrunchbaseMemo23=True,
+        crunchbaseMemo23StartUrls=["https://www.crunchbase.com/organization/pulseai-wellness"],
+        runCrunchbaseOmkar=True,
+        crunchbaseOmkarIndustries=["Consumer", "Food and Beverage"],
+        runProductHunt=True,
+        productHuntTarget="weekly",
+        maxCompanies=10,
+        maxPagesPerCompany=2,
+        disableAi=True,
+    )
+
+    async def _run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await run_pipeline(actor_input, http_client=client, per_domain_delay_secs=0)
+
+    results, summary = asyncio.run(_run())
+
+    assert set(summary.upstream_scrapers_invoked) == {
+        upstream_scrapers.YC_COMPANIES_ACTOR_ID,
+        upstream_scrapers.YC_JOBS_ACTOR_ID,
+        upstream_scrapers.CRUNCHBASE_MEMO23_ACTOR_ID,
+        upstream_scrapers.CRUNCHBASE_OMKAR_ACTOR_ID,
+        upstream_scrapers.PRODUCT_HUNT_ACTOR_ID,
+    }
+    # PulseAI merged across YC + YC Jobs + memo23 Crunchbase + Product Hunt; plus Sunbeam + StudyBuddy = 3 unique companies!
+    assert summary.deduplicated_records == 3
+    assert summary.processed_companies == 3
+    assert summary.growth_jobs_matched == 1
+
+    by_name = {r.company_name: r for r in results}
+    pulse = by_name["PulseAI Wellness"]
+    assert pulse.yc_batch == "W25"
+    assert pulse.crunchbase_url == "https://www.crunchbase.com/organization/pulseai-wellness"
+    assert pulse.product_hunt_url == "https://www.producthunt.com/posts/pulseai-wellness"
+    assert pulse.launch_date == "2026-12-03"
+    assert "$4.2M" in pulse.funding_summary
+    assert "a16z Speedrun" in pulse.funding_summary
+    assert any("Head of Growth" in g for g in pulse.growth_hiring_signals)
+    assert any("Product Hunt launch" in s for s in pulse.buying_signals)
+    assert "https://www.crunchbase.com/organization/pulseai-wellness" in pulse.evidence_urls
+    assert "https://www.producthunt.com/posts/pulseai-wellness" in pulse.evidence_urls
+
+    sunbeam = by_name["Sunbeam Matcha"]
+    assert sunbeam.icp_tier == "Secondary (DTC / CPG)"
+    assert sunbeam.us_based_status == "confirmed_us"
+    assert sunbeam.business_email == "partnerships@sunbeam.mock.test"
+    assert sunbeam.email_verification_status == "not_checked"
+
+    study = by_name["StudyBuddy AI"]
+    assert study.icp_tier == "Primary (Consumer Tech / Accelerator)"
+    assert study.us_based_status == "confirmed_us"
+    assert study.decision_maker == "Leo Gomez"
+    assert study.launch_date == "2026-12-05"
+    assert study.product_hunt_url == "https://www.producthunt.com/posts/studybuddy-ai"
+
+

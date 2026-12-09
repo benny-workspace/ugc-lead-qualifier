@@ -29,25 +29,29 @@ A lightweight, production-ready **Apify Actor** built for **Katie Chen's UGC gro
 
 ---
 
-## 2. Architecture: Scrape First -> Then Qualify
+## 2. Architecture: Scrape First -> Then Qualify (All 5 Upstream Actors Unified)
 
-This Actor supports **three flexible workflows**:
+This Actor supports **five upstream discovery Actors** plus **manual CSV uploads** in one unified pipeline, automatically merging and deduplicating overlapping companies by normalized domain, slug, or name:
+
+| Source | Apify Actor | Key ICP Signals Contributed |
+|---|---|---|
+| **Y Combinator Companies** | `michael.g/y-combinator-scraper` | US consumer YC startups, founders, LinkedIn profiles, YC batch |
+| **Y Combinator Jobs** | `parsebird/yc-jobs-scraper` | Verified `[Confirmed]` growth/marketing/creator/social hiring roles |
+| **Crunchbase (Funding & Tech)** | `memo23/crunchbase-scraper` | Total funding, dated rounds, investors (YC / a16z Speedrun), tech stack |
+| **Crunchbase (US Consumer Discovery)** | `omkar-cloud/crunchbase-scraper` | US B2C / DTC / CPG industry+location discovery, stage, headcount |
+| **Product Hunt Launches** | `maximedupre/product-hunt-scraper` | Verified dated product launches, upvotes, leaderboard ranks, makers, pricing type |
 
 ### Workflow A — MCP Connectors First (Recommended for Interactive Discovery, $0 Duplicate Scraping)
-Use the two Apify MCP connectors first to scrape Y Combinator companies and growth-hiring jobs:
-1. **`michael.g/y-combinator-scraper`** — scrapes US consumer YC companies + founders + LinkedIn URLs.
-2. **`parsebird/yc-jobs-scraper`** — scrapes YC *Work at a Startup* marketing/growth/social/creator roles for verified growth-hiring signals.
+Ready-to-use MCP templates exposing all 5 Actors are included in `mcp/`:
+- `mcp/apify_all_scrapers_mcp.example.json` (single combined `apify` MCP server with all 5 Actors)
+- `mcp/apify_scrapers_separate_mcp.example.json` (5 separate named MCP servers)
 
-Ready-to-use MCP templates are included in `mcp/`:
-- `mcp/apify_yc_mcp.example.json` (two separate servers: `apify-yc-companies` and `apify-yc-jobs`)
-- `mcp/apify_yc_mcp_combined.example.json` (single combined `apify` MCP server exposing both tools)
-
-Copy either template to your MCP client config and inject your Apify token via environment variable (`APIFY_TOKEN`) — **never commit raw API keys to git**:
+Copy either template into your MCP client config and inject `APIFY_TOKEN` via environment variable (**never commit raw API keys to git**):
 ```json
 {
   "mcpServers": {
     "apify": {
-      "serverUrl": "https://mcp.apify.com/?tools=michael.g/y-combinator-scraper,parsebird/yc-jobs-scraper",
+      "serverUrl": "https://mcp.apify.com/?tools=michael.g/y-combinator-scraper,parsebird/yc-jobs-scraper,memo23/crunchbase-scraper,omkar-cloud/crunchbase-scraper,maximedupre/product-hunt-scraper",
       "headers": {
         "Authorization": "Bearer ${APIFY_TOKEN}"
       }
@@ -55,42 +59,26 @@ Copy either template to your MCP client config and inject your Apify token via e
   }
 }
 ```
-After running those MCP tools, pass their resulting Dataset IDs into `ugc-lead-qualifier`:
+After running any combination of those MCP tools, pass their resulting Dataset IDs into `ugc-lead-qualifier`:
 ```json
 {
-  "ycCompaniesDatasetId": "<DATASET_ID_FROM_YC_SCRAPER>",
-  "ycJobsDatasetId": "<DATASET_ID_FROM_YC_JOBS_SCRAPER>",
+  "ycCompaniesDatasetId": "<OPTIONAL_YC_DATASET_ID>",
+  "ycJobsDatasetId": "<OPTIONAL_YC_JOBS_DATASET_ID>",
+  "crunchbaseMemo23DatasetId": "<OPTIONAL_MEMO23_DATASET_ID>",
+  "crunchbaseOmkarDatasetId": "<OPTIONAL_OMKAR_DATASET_ID>",
+  "productHuntDatasetId": "<OPTIONAL_PRODUCT_HUNT_DATASET_ID>",
   "maxCompanies": 10,
   "minQualificationScore": 75,
   "geminiModel": "gemini-2.5-flash"
 }
 ```
-The Actor automatically **merges and cross-references YC Jobs onto YC Companies** by slug/domain/name before enriching websites and qualifying with Gemini.
+The Actor automatically **merges and cross-references YC, Crunchbase, YC Jobs, and Product Hunt records** before enriching websites and qualifying with Gemini.
 
 ### Workflow B — Automated One-Click "Scrape First -> Then Qualify" Inside the Actor
-Set `runUpstreamScrapers: true` so `ugc-lead-qualifier` calls `michael.g/y-combinator-scraper` and `parsebird/yc-jobs-scraper` automatically first, joins the growth-hiring roles onto the companies, and then enriches and qualifies them in one run:
-```json
-{
-  "runUpstreamScrapers": true,
-  "ycDirectoryUrls": [
-    "https://www.ycombinator.com/companies?industry=Consumer&regions=United%20States%20of%20America"
-  ],
-  "ycScraperMaxCompanies": 10,
-  "runYcJobsScraper": true,
-  "ycJobsMaxResults": 25,
-  "maxCompanies": 10,
-  "minQualificationScore": 75,
-  "geminiModel": "gemini-2.5-flash"
-}
-```
+Set `runUpstreamScrapers: true` and enable whichever of the 5 scrapers you want (`runYcCompaniesScraper`, `runYcJobsScraper`, `runCrunchbaseMemo23`, `runCrunchbaseOmkar`, `runProductHunt`). See `sample_data/input_all_5_scrapers.example.json` for a full copy-paste template.
 
 ### Workflow C — Manual CSV Upload / URL / Key-Value Store / Pasted CSV
-Export CSVs from any Apify Actor (including `michael.g/y-combinator-scraper` or `parsebird/yc-jobs-scraper`) and pass via:
-- `csvUrl`: HTTPS URL, Apify KV Store reference (`kv://RECORD_KEY` or `kv://STORE_ID/RECORD_KEY`), or local file path
-- `csvText`: pasted CSV for small batches
-- Optional `jobsCsvUrl` / `jobsCsvText`: attach growth-hiring roles from a YC Jobs CSV export
-
-Varying CSV column headers (including Apify flattened founder columns like `founders/0/name`) are mapped automatically.
+Export CSVs from any Apify Actor (YC, Crunchbase, Product Hunt, or custom lists) and pass via `csvUrl` / `csvText` (plus optional `jobsCsvUrl` / `jobsCsvText`). Varying headers (including Apify flattened columns like `founders/0/name`) are mapped automatically.
 
 ---
 

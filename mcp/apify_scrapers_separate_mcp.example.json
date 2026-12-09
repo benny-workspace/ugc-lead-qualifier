@@ -1,0 +1,34 @@
+{
+  "mcpServers": {
+    "apify-yc-companies": {
+      "serverUrl": "https://mcp.apify.com/?tools=michael.g/y-combinator-scraper",
+      "headers": {
+        "Authorization": "Bearer ${APIFY_TOKEN}"
+      }
+    },
+    "apify-yc-jobs": {
+      "serverUrl": "https://mcp.apify.com/?tools=parsebird/yc-jobs-scraper",
+      "headers": {
+        "Authorization": "Bearer ${APIFY_TOKEN}"
+      }
+    },
+    "apify-crunchbase-memo23": {
+      "serverUrl": "https://mcp.apify.com/?tools=memo23/crunchbase-scraper",
+      "headers": {
+        "Authorization": "Bearer ${APIFY_TOKEN}"
+      }
+    },
+    "apify-crunchbase-omkar": {
+      "serverUrl": "https://mcp.apify.com/?tools=omkar-cloud/crunchbase-scraper",
+      "headers": {
+        "Authorization": "Bearer ${APIFY_TOKEN}"
+      }
+    },
+    "apify-product-hunt": {
+      "serverUrl": "https://mcp.apify.com/?tools=maximedupre/product-hunt-scraper",
+      "headers": {
+        "Authorization": "Bearer ${APIFY_TOKEN}"
+      }
+    }
+  }
+}

@@ -1,21 +1,27 @@
 {
   "title": "UGC Lead Qualifier Input",
-  "description": "Run upstream Y Combinator scrapers first (companies + growth hiring jobs), pass existing Apify Dataset IDs from your MCP connectors, or provide a CSV (URL / Key-Value Store / pasted text). Enriches public websites, qualifies against Katie's US B2C UGC agency ICP using Gemini AI, and exports downloadable CSV + JSON.",
+  "description": "Scrape first from Y Combinator (michael.g/y-combinator-scraper, parsebird/yc-jobs-scraper) and/or Crunchbase (memo23/crunchbase-scraper, omkar-cloud/crunchbase-scraper), pass existing Apify Dataset IDs from your MCP connectors, or provide a CSV. Deduplicates across all sources, enriches public websites, qualifies against Katie's US B2C ICP with Gemini AI, and exports downloadable CSV + JSON.",
   "type": "object",
   "schemaVersion": 1,
   "properties": {
     "runUpstreamScrapers": {
-      "title": "Step 1: Run Apify YC Scrapers First",
+      "title": "Step 1: Run Upstream Apify Scrapers First (YC &/or Crunchbase)",
       "type": "boolean",
-      "description": "When enabled, calls upstream Apify Actors (michael.g/y-combinator-scraper and optionally parsebird/yc-jobs-scraper) BEFORE enriching and qualifying leads. Keep disabled if uploading a CSV or passing Dataset IDs from prior MCP runs to save Apify credits.",
+      "description": "When enabled, invokes whichever upstream scrapers are toggled below BEFORE enriching and qualifying leads. Keep disabled if uploading a CSV or passing Dataset IDs from prior MCP runs to save Apify credits.",
       "default": false,
-      "sectionCaption": "1. Upstream YC Scrapers (Scrape First -> Then Qualify)",
+      "sectionCaption": "1A. Upstream Y Combinator Scrapers (Scrape First -> Then Qualify)",
       "sectionDescription": "Connect michael.g/y-combinator-scraper and parsebird/yc-jobs-scraper directly, or pass Dataset IDs already produced via your Apify MCP connectors."
+    },
+    "runYcCompaniesScraper": {
+      "title": "Run YC Companies Scraper (michael.g/y-combinator-scraper)",
+      "type": "boolean",
+      "description": "Used when 'Run Upstream Apify Scrapers First' is enabled. Scrapes US consumer YC startups + founders.",
+      "default": true
     },
     "ycDirectoryUrls": {
       "title": "YC Directory Search URLs (michael.g/y-combinator-scraper)",
       "type": "array",
-      "description": "Y Combinator directory URLs pre-filtered for Katie's US B2C ICP. Used only when 'Run Apify YC Scrapers First' is enabled.",
+      "description": "Y Combinator directory URLs pre-filtered for Katie's US B2C ICP.",
       "editor": "stringList",
       "default": [
         "https://www.ycombinator.com/companies?industry=Consumer&regions=United%20States%20of%20America"
@@ -30,9 +36,9 @@
       "maximum": 200
     },
     "runYcJobsScraper": {
-      "title": "Also Run YC Jobs Scraper (parsebird/yc-jobs-scraper)",
+      "title": "Run YC Jobs Scraper (parsebird/yc-jobs-scraper)",
       "type": "boolean",
-      "description": "Scrapes Work at a Startup marketing/growth roles to detect verified growth-related hiring buying signals and cross-reference them onto companies.",
+      "description": "Used when 'Run Upstream Apify Scrapers First' is enabled. Scrapes Work at a Startup marketing/growth roles to attach verified growth-hiring signals.",
       "default": true
     },
     "ycJobsKeywords": {
@@ -67,7 +73,7 @@
     "ycCompaniesDatasetId": {
       "title": "Existing YC Companies Dataset ID (from MCP / prior run)",
       "type": "string",
-      "description": "Optional Apify Dataset ID produced by michael.g/y-combinator-scraper (e.g., via your MCP connector). Zero extra scraping cost.",
+      "description": "Optional Apify Dataset ID produced by michael.g/y-combinator-scraper. Zero extra scraping cost.",
       "editor": "textfield"
     },
     "ycJobsDatasetId": {
@@ -76,13 +82,161 @@
       "description": "Optional Apify Dataset ID produced by parsebird/yc-jobs-scraper to join growth-hiring signals onto leads.",
       "editor": "textfield"
     },
+    "runCrunchbaseMemo23": {
+      "title": "Run Crunchbase Scraper (memo23/crunchbase-scraper)",
+      "type": "boolean",
+      "description": "Used when 'Run Upstream Apify Scrapers First' is enabled. Scrapes Crunchbase organization URLs, slugs, or Discover funding-round search URLs.",
+      "default": false,
+      "sectionCaption": "1B. Upstream Crunchbase Scrapers (memo23 & omkar-cloud)",
+      "sectionDescription": "Pull funded US consumer tech, a16z Speedrun, and DTC/CPG leads from memo23/crunchbase-scraper and/or omkar-cloud/crunchbase-scraper, or pass existing Dataset IDs from MCP runs."
+    },
+    "crunchbaseMemo23StartUrls": {
+      "title": "Crunchbase URLs / Slugs / Discover URLs (memo23/crunchbase-scraper)",
+      "type": "array",
+      "description": "Crunchbase organization URLs (https://www.crunchbase.com/organization/...), bare slugs, or Crunchbase Discover funding_rounds URLs.",
+      "editor": "stringList",
+      "default": []
+    },
+    "crunchbaseMemo23FundingMonitor": {
+      "title": "Enable Funding Monitor Mode (memo23)",
+      "type": "boolean",
+      "description": "When true, asks memo23/crunchbase-scraper to return newly announced funding rounds.",
+      "default": false
+    },
+    "crunchbaseMemo23DatasetId": {
+      "title": "Existing memo23 Crunchbase Dataset ID (from MCP / prior run)",
+      "type": "string",
+      "description": "Optional Apify Dataset ID already produced by memo23/crunchbase-scraper. Zero extra scraping cost.",
+      "editor": "textfield"
+    },
+    "runCrunchbaseOmkar": {
+      "title": "Run Crunchbase Scraper (omkar-cloud/crunchbase-scraper)",
+      "type": "boolean",
+      "description": "Used when 'Run Upstream Apify Scrapers First' is enabled. Supports industry/location discovery or company list enrichment.",
+      "default": false
+    },
+    "crunchbaseOmkarCompanies": {
+      "title": "Crunchbase Companies / URLs (omkar-cloud/crunchbase-scraper)",
+      "type": "array",
+      "description": "Optional Crunchbase organization URLs, slugs, or company names for omkar-cloud/crunchbase-scraper.",
+      "editor": "stringList",
+      "default": []
+    },
+    "crunchbaseOmkarIndustries": {
+      "title": "Crunchbase Industry Filters (omkar-cloud)",
+      "type": "array",
+      "description": "Optional Crunchbase industries aligned with Katie's US B2C ICP (used if running omkar-cloud discovery).",
+      "editor": "stringList",
+      "default": [
+        "Consumer",
+        "Artificial Intelligence",
+        "Mobile Apps",
+        "Wellness",
+        "E-Commerce"
+      ]
+    },
+    "crunchbaseOmkarLocations": {
+      "title": "Crunchbase Location Filters (omkar-cloud)",
+      "type": "array",
+      "description": "Geographic filter for omkar-cloud/crunchbase-scraper (defaults to United States for Katie's ICP).",
+      "editor": "stringList",
+      "default": [
+        "United States"
+      ]
+    },
+    "crunchbaseOmkarMaxItems": {
+      "title": "Max Companies from omkar-cloud Crunchbase Scraper",
+      "type": "integer",
+      "description": "Budget cap passed to omkar-cloud/crunchbase-scraper.",
+      "default": 10,
+      "minimum": 1,
+      "maximum": 200
+    },
+    "crunchbaseOmkarFullProfiles": {
+      "title": "Enable Deep Profile Tier (omkar-cloud)",
+      "type": "boolean",
+      "description": "Keep false by default to minimize Apify spend (standard tier); our built-in Python website enricher already extracts public emails, socials, pixels, pricing, and team contacts.",
+      "default": false
+    },
+    "crunchbaseOmkarDatasetId": {
+      "title": "Existing omkar-cloud Crunchbase Dataset ID (from MCP / prior run)",
+      "type": "string",
+      "description": "Optional Apify Dataset ID already produced by omkar-cloud/crunchbase-scraper. Zero extra scraping cost.",
+      "editor": "textfield"
+    },
+    "runProductHunt": {
+      "title": "Run Product Hunt Scraper (maximedupre/product-hunt-scraper)",
+      "type": "boolean",
+      "description": "Used when 'Run Upstream Apify Scrapers First' is enabled. Pulls dated consumer product launches, upvote counts, leaderboard ranks, and makers.",
+      "default": false,
+      "sectionCaption": "1C. Upstream Product Hunt Scraper (maximedupre/product-hunt-scraper)",
+      "sectionDescription": "Discover newly launched consumer apps and AI tools with verified launch dates and maker profiles, or pass an existing Dataset ID from your MCP connector."
+    },
+    "productHuntTarget": {
+      "title": "Product Hunt Target Mode",
+      "type": "string",
+      "description": "Scraping source mode passed to maximedupre/product-hunt-scraper.",
+      "enum": ["daily", "weekly", "monthly", "yearly", "category", "topic", "keyword", "pageUrls"],
+      "default": "weekly"
+    },
+    "productHuntStartDate": {
+      "title": "Product Hunt Start Date (YYYY-MM-DD, Optional)",
+      "type": "string",
+      "description": "Optional start date for daily/range Product Hunt leaderboards.",
+      "editor": "textfield"
+    },
+    "productHuntEndDate": {
+      "title": "Product Hunt End Date (YYYY-MM-DD, Optional)",
+      "type": "string",
+      "description": "Optional end date for Product Hunt leaderboard ranges.",
+      "editor": "textfield"
+    },
+    "productHuntPageUrls": {
+      "title": "Product Hunt URLs / Topics / Categories (Optional)",
+      "type": "array",
+      "description": "Specific Product Hunt category, topic, leaderboard, or product URLs when using pageUrls/category/topic mode.",
+      "editor": "stringList",
+      "default": []
+    },
+    "productHuntMaxResults": {
+      "title": "Max Launches from Product Hunt Scraper",
+      "type": "integer",
+      "description": "Budget cap passed to maximedupre/product-hunt-scraper.",
+      "default": 15,
+      "minimum": 1,
+      "maximum": 200
+    },
+    "productHuntIncludeTeam": {
+      "title": "Include Product Hunt Makers / Team",
+      "type": "boolean",
+      "description": "Extracts product makers/founders to improve decision-maker identification.",
+      "default": true
+    },
+    "productHuntIncludeMakerEmails": {
+      "title": "Attempt Public Maker Website Emails (Product Hunt)",
+      "type": "boolean",
+      "description": "Optional extra lookup on makers' personal sites (keep false by default to minimize Apify compute).",
+      "default": false
+    },
+    "productHuntOnlyFeatured": {
+      "title": "Featured Product Hunt Launches Only",
+      "type": "boolean",
+      "description": "Filters to officially featured launches for higher signal quality.",
+      "default": true
+    },
+    "productHuntDatasetId": {
+      "title": "Existing Product Hunt Dataset ID (from MCP / prior run)",
+      "type": "string",
+      "description": "Optional Apify Dataset ID already produced by maximedupre/product-hunt-scraper. Zero extra scraping cost.",
+      "editor": "textfield"
+    },
     "csvUrl": {
       "title": "CSV Input URL or Key-Value Store Reference",
       "type": "string",
-      "description": "Direct HTTPS URL to a CSV export, Apify Key-Value Store reference (kv://RECORD_KEY or kv://STORE_ID/RECORD_KEY), or local path when testing locally.",
+      "description": "Direct HTTPS URL to a CSV export (from YC, Crunchbase, or any Apify scraper), Apify Key-Value Store reference (kv://RECORD_KEY or kv://STORE_ID/RECORD_KEY), or local path.",
       "editor": "textfield",
       "sectionCaption": "2. Manual CSV Input (Optional / Alternative to Upstream Scrapers)",
-      "sectionDescription": "Upload or paste CSV leads exported from any Apify Actor. Column names are auto-mapped."
+      "sectionDescription": "Upload or paste CSV leads exported from YC, Crunchbase, or any Apify Actor. Column names are auto-mapped."
     },
     "csvText": {
       "title": "Pasted CSV Text (Small Batches)",
@@ -183,13 +337,13 @@
     "disableAi": {
       "title": "Disable Gemini AI Calls (Enrichment-Only Mode)",
       "type": "boolean",
-      "description": "Skips all Gemini API calls while still performing CSV/YC ingestion, website enrichment, ICP exclusion checks, and contact extraction. Useful if free Gemini quota is unavailable.",
+      "description": "Skips all Gemini API calls while still performing upstream scraping/CSV ingestion, website enrichment, ICP exclusion checks, and contact extraction.",
       "default": false
     },
     "dryRun": {
       "title": "Dry-Run Mode",
       "type": "boolean",
-      "description": "Validates ingestion, normalization, deduplication, and budget estimates without fetching company websites or calling Gemini AI.",
+      "description": "Validates ingestion, normalization, deduplication, and budget estimates without calling upstream scrapers, fetching websites, or calling Gemini AI.",
       "default": false
     }
   }

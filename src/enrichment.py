@@ -308,13 +308,58 @@ class WebsiteEnricher:
             business_emails=list(lead.known_emails),
         )
 
-        # Carry forward upstream YC / CSV hints transparently
+        # Carry forward upstream YC / Crunchbase / Product Hunt / CSV hints transparently
         if lead.yc_profile_url:
-            enriched.evidence_urls.append(lead.yc_profile_url)
+            self._add_unique(enriched.evidence_urls, lead.yc_profile_url)
+        if lead.crunchbase_profile_url:
+            self._add_unique(enriched.evidence_urls, lead.crunchbase_profile_url)
+        if lead.product_hunt_url:
+            self._add_unique(enriched.evidence_urls, lead.product_hunt_url)
+        if lead.product_hunt_launch_date or lead.product_hunt_url:
+            ph_details = []
+            if lead.product_hunt_launch_date:
+                ph_details.append(f"launch date {lead.product_hunt_launch_date}")
+            if lead.product_hunt_upvotes > 0:
+                ph_details.append(f"{lead.product_hunt_upvotes} upvotes")
+            if lead.product_hunt_rank:
+                ph_details.append(lead.product_hunt_rank)
+            detail_str = f" ({', '.join(ph_details)})" if ph_details else ""
+            src_ref = f" [{lead.product_hunt_url}]" if lead.product_hunt_url else ""
+            self._add_unique(
+                enriched.launch_status_evidence,
+                f"Live product launched on Product Hunt{detail_str}{src_ref}",
+            )
+            self._add_unique(
+                enriched.marketing_growth_signals,
+                f"[Confirmed] Product Hunt launch{detail_str}{src_ref}",
+            )
+        if lead.pricing_type_hint and lead.pricing_type_hint.lower() in {"paid", "freemium", "paid (with a free trial or plan)"}:
+            self._add_unique(
+                enriched.pricing_monetization_evidence,
+                f"Product Hunt pricing model: {lead.pricing_type_hint}",
+            )
         if lead.yc_batch:
-            enriched.funding_evidence.append(f"Listed in Y Combinator batch {lead.yc_batch} (from input/YC directory)")
-        elif lead.funding_hint:
-            enriched.funding_evidence.append(f"Input funding metadata: {lead.funding_hint}")
+            self._add_unique(
+                enriched.funding_evidence,
+                f"Listed in Y Combinator batch {lead.yc_batch} (from input/YC directory)",
+            )
+        if lead.funding_hint:
+            # Avoid duplicating bare YC batch line if already recorded above
+            if not (lead.yc_batch and lead.funding_hint.strip().lower() == f"y combinator {lead.yc_batch}".lower()):
+                self._add_unique(enriched.funding_evidence, f"Upstream funding metadata: {lead.funding_hint}")
+        if lead.last_funding_date and lead.last_funding_date not in " ".join(enriched.funding_evidence):
+            self._add_unique(enriched.funding_evidence, f"Last funding date (Crunchbase/input): {lead.last_funding_date}")
+        if lead.investors_hint and not any("investors:" in f.lower() for f in enriched.funding_evidence):
+            self._add_unique(enriched.funding_evidence, f"Investors (Crunchbase/input): {', '.join(lead.investors_hint[:6])}")
+
+        # Relevant consumer/marketing tech stack signals from Crunchbase (never fabricate)
+        for tech in lead.tech_stack_hints:
+            tech_low = tech.lower()
+            if any(k in tech_low for k in ("shopify", "stripe", "revenuecat", "recharge")):
+                self._add_unique(enriched.pricing_monetization_evidence, f"Commerce/subscription stack detected via Crunchbase: {tech}")
+            if any(k in tech_low for k in ("tiktok", "facebook", "meta pixel", "klaviyo", "appsflyer", "adjust", "branch")):
+                self._add_unique(enriched.marketing_growth_signals, f"[Confirmed] Growth/marketing tech listed on Crunchbase: {tech}")
+
         if lead.industry_hint:
             enriched.industry_signals.append(lead.industry_hint)
         if lead.description_hint:
@@ -800,6 +845,7 @@ class WebsiteEnricher:
             enriched.product_description,
             enriched.lead.industry_hint,
             enriched.lead.funding_hint,
+            " ".join(enriched.lead.investors_hint),
             enriched.lead.location_hint,
             " ".join(enriched.launch_status_evidence),
             " ".join(enriched.pricing_monetization_evidence),

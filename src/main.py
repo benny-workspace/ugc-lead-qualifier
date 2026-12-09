@@ -18,7 +18,7 @@ from src.enrichment import WebsiteEnricher
 from src.exporter import build_run_summary, export_to_apify, sort_leads
 from src.models import ActorInput, CompanyLead, GrowthJobSignal, LeadOutput, RunSummary
 from src.qualifier import GeminiQualifier, RUBRIC_MAX_SCORES
-from src.upstream_scrapers import attach_growth_jobs_to_leads, load_upstream_yc_data
+from src.upstream_scrapers import attach_growth_jobs_to_leads, load_upstream_data
 from src.utils import BudgetTracker, redact_secrets, utc_now_iso
 
 logger = logging.getLogger("ugc_lead_qualifier")
@@ -40,7 +40,7 @@ def _build_error_record(lead: CompanyLead, err_message: str) -> LeadOutput:
             for key, max_pts in RUBRIC_MAX_SCORES.items()
         },
         buying_signals=[],
-        evidence_urls=[lead.yc_profile_url] if lead.yc_profile_url else [],
+        evidence_urls=[u for u in (lead.yc_profile_url, lead.crunchbase_profile_url, lead.product_hunt_url) if u],
         missing_information=[f"Per-company processing failed: {safe_msg}"],
         decision_maker=lead.known_founders[0].name if lead.known_founders else "",
         decision_maker_title=lead.known_founders[0].title if lead.known_founders else "",
@@ -53,6 +53,10 @@ def _build_error_record(lead: CompanyLead, err_message: str) -> LeadOutput:
         review_required=True,
         research_timestamp=utc_now_iso(),
         yc_batch=lead.yc_batch,
+        crunchbase_url=lead.crunchbase_profile_url,
+        funding_summary=lead.funding_hint,
+        product_hunt_url=lead.product_hunt_url,
+        launch_date=lead.product_hunt_launch_date,
         enrichment_status="incomplete",
         ai_evaluation_mode="error",
         lead_source=lead.source,
@@ -77,10 +81,10 @@ async def run_pipeline(
     raw_leads: list[CompanyLead] = []
     all_jobs: list[GrowthJobSignal] = []
 
-    # --- Stage 1: Upstream Y Combinator Scrapers / Existing MCP Datasets ---
-    yc_leads, yc_jobs = await load_upstream_yc_data(actor_input, warnings, invoked_scrapers)
-    raw_leads.extend(yc_leads)
-    all_jobs.extend(yc_jobs)
+    # --- Stage 1: Upstream Y Combinator & Crunchbase Scrapers / Existing MCP Datasets ---
+    upstream_leads, upstream_jobs = await load_upstream_data(actor_input, warnings, invoked_scrapers)
+    raw_leads.extend(upstream_leads)
+    all_jobs.extend(upstream_jobs)
 
     # --- Stage 2: Manual CSV Ingestion (Companies + Optional YC Jobs CSV) ---
     if actor_input.csv_text.strip() or actor_input.csv_url.strip():

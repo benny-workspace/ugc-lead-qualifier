@@ -1,0 +1,30 @@
+{
+  "runUpstreamScrapers": true,
+  "runYcCompaniesScraper": true,
+  "ycDirectoryUrls": [
+    "https://www.ycombinator.com/companies?industry=Consumer&regions=United%20States%20of%20America"
+  ],
+  "ycScraperMaxCompanies": 10,
+  "runYcJobsScraper": true,
+  "ycJobsKeywords": ["growth", "marketing", "social", "creator", "content", "ugc"],
+  "ycJobsMaxResults": 25,
+  "runCrunchbaseMemo23": true,
+  "crunchbaseMemo23StartUrls": [
+    "https://www.crunchbase.com/discover/funding_rounds/REPLACE_WITH_YOUR_SAVED_SEARCH_ID"
+  ],
+  "crunchbaseMemo23FundingMonitor": false,
+  "runCrunchbaseOmkar": true,
+  "crunchbaseOmkarIndustries": ["Consumer", "Artificial Intelligence", "Mobile Apps", "Wellness", "E-Commerce"],
+  "crunchbaseOmkarLocations": ["United States"],
+  "crunchbaseOmkarMaxItems": 10,
+  "crunchbaseOmkarFullProfiles": false,
+  "maxCompanies": 10,
+  "minQualificationScore": 75,
+  "excludedCompanies": [],
+  "maxPagesPerCompany": 3,
+  "maxConcurrency": 2,
+  "maxEstimatedCostUsd": 0.50,
+  "geminiModel": "gemini-2.5-flash",
+  "disableAi": false,
+  "dryRun": false
+}

@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "apify": {
+      "serverUrl": "https://mcp.apify.com/?tools=michael.g/y-combinator-scraper,parsebird/yc-jobs-scraper,memo23/crunchbase-scraper,omkar-cloud/crunchbase-scraper,maximedupre/product-hunt-scraper",
+      "headers": {
+        "Authorization": "Bearer ${APIFY_TOKEN}"
+      }
+    }
+  }
+}

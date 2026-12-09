@@ -1,9 +1,9 @@
 {
   "actorSpecification": 1,
   "name": "ugc-lead-qualifier",
-  "title": "UGC Lead Qualifier — AI Enrichment & ICP Scoring",
-  "description": "Scrape-first & CSV-ready lead enrichment and Gemini AI qualification pipeline tailored to Katie Chen's US B2C UGC growth agency ICP. Connects upstream Y Combinator scrapers (michael.g/y-combinator-scraper & parsebird/yc-jobs-scraper) or uploaded CSVs, researches public websites politely, scores 0-100 with evidence-backed signals, drafts human-review outreach openings, and exports downloadable CSV + JSON.",
-  "version": "1.0",
+  "title": "UGC Lead Qualifier — YC + Crunchbase + Product Hunt AI Scoring",
+  "description": "Unified Scrape-First & CSV-ready lead enrichment and Gemini AI qualification pipeline tailored to Katie Chen's US B2C UGC growth agency ICP. Connects Y Combinator (michael.g/y-combinator-scraper, parsebird/yc-jobs-scraper), Crunchbase (memo23/crunchbase-scraper, omkar-cloud/crunchbase-scraper), and Product Hunt (maximedupre/product-hunt-scraper) or uploaded CSVs, deduplicates across sources, researches public websites politely, scores 0-100 with evidence-backed signals, drafts human-review outreach openings, and exports downloadable CSV + JSON.",
+  "version": "1.2",
   "meta": {
     "templateId": "python-start"
   },

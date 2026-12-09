@@ -11,8 +11,9 @@ class ActorInput(BaseModel):
 
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
-    # Stage 1: Upstream Apify YC Scrapers / MCP Datasets
+    # Stage 1A: Upstream Apify YC Scrapers / MCP Datasets
     run_upstream_scrapers: bool = Field(default=False, alias="runUpstreamScrapers")
+    run_yc_companies_scraper: bool = Field(default=True, alias="runYcCompaniesScraper")
     yc_directory_urls: list[str] = Field(
         default_factory=lambda: [
             "https://www.ycombinator.com/companies?industry=Consumer&regions=United%20States%20of%20America"
@@ -29,6 +30,38 @@ class ActorInput(BaseModel):
     yc_jobs_max_results: int = Field(default=25, ge=1, le=300, alias="ycJobsMaxResults")
     yc_companies_dataset_id: str = Field(default="", alias="ycCompaniesDatasetId")
     yc_jobs_dataset_id: str = Field(default="", alias="ycJobsDatasetId")
+
+    # Stage 1B: Upstream Apify Crunchbase Scrapers (memo23 & omkar-cloud) / MCP Datasets
+    run_crunchbase_memo23: bool = Field(default=False, alias="runCrunchbaseMemo23")
+    crunchbase_memo23_start_urls: list[str] = Field(default_factory=list, alias="crunchbaseMemo23StartUrls")
+    crunchbase_memo23_funding_monitor: bool = Field(default=False, alias="crunchbaseMemo23FundingMonitor")
+    crunchbase_memo23_dataset_id: str = Field(default="", alias="crunchbaseMemo23DatasetId")
+
+    run_crunchbase_omkar: bool = Field(default=False, alias="runCrunchbaseOmkar")
+    crunchbase_omkar_companies: list[str] = Field(default_factory=list, alias="crunchbaseOmkarCompanies")
+    crunchbase_omkar_industries: list[str] = Field(
+        default_factory=lambda: ["Consumer", "Artificial Intelligence", "Mobile Apps", "Wellness", "E-Commerce"],
+        alias="crunchbaseOmkarIndustries",
+    )
+    crunchbase_omkar_locations: list[str] = Field(
+        default_factory=lambda: ["United States"],
+        alias="crunchbaseOmkarLocations",
+    )
+    crunchbase_omkar_max_items: int = Field(default=10, ge=1, le=200, alias="crunchbaseOmkarMaxItems")
+    crunchbase_omkar_full_profiles: bool = Field(default=False, alias="crunchbaseOmkarFullProfiles")
+    crunchbase_omkar_dataset_id: str = Field(default="", alias="crunchbaseOmkarDatasetId")
+
+    # Stage 1C: Upstream Apify Product Hunt Scraper (maximedupre/product-hunt-scraper) / MCP Dataset
+    run_product_hunt: bool = Field(default=False, alias="runProductHunt")
+    product_hunt_target: str = Field(default="weekly", alias="productHuntTarget")
+    product_hunt_start_date: str = Field(default="", alias="productHuntStartDate")
+    product_hunt_end_date: str = Field(default="", alias="productHuntEndDate")
+    product_hunt_page_urls: list[str] = Field(default_factory=list, alias="productHuntPageUrls")
+    product_hunt_max_results: int = Field(default=15, ge=1, le=200, alias="productHuntMaxResults")
+    product_hunt_include_team: bool = Field(default=True, alias="productHuntIncludeTeam")
+    product_hunt_include_maker_emails: bool = Field(default=False, alias="productHuntIncludeMakerEmails")
+    product_hunt_only_featured: bool = Field(default=True, alias="productHuntOnlyFeatured")
+    product_hunt_dataset_id: str = Field(default="", alias="productHuntDatasetId")
 
     # Stage 2: Manual CSV Inputs
     csv_url: str = Field(default="", alias="csvUrl")
@@ -104,15 +137,24 @@ class ContactEmailRecord(BaseModel):
 
 
 class CompanyLead(BaseModel):
-    """Normalized company lead from upstream YC scrapers, datasets, or CSV."""
+    """Normalized company lead from upstream YC/Crunchbase scrapers, datasets, or CSV."""
 
     company_name: str
     website: str = ""
     normalized_domain: str = ""
-    source: str = "csv"  # csv | yc_scraper | yc_jobs | merged
+    source: str = "csv"  # csv | yc_scraper | yc_jobs | crunchbase_memo23 | crunchbase_omkar | merged
     yc_slug: str = ""
     yc_profile_url: str = ""
     yc_batch: str = ""
+    crunchbase_profile_url: str = ""
+    last_funding_date: str = ""
+    investors_hint: list[str] = Field(default_factory=list)
+    tech_stack_hints: list[str] = Field(default_factory=list)
+    product_hunt_url: str = ""
+    product_hunt_launch_date: str = ""
+    product_hunt_upvotes: int = 0
+    product_hunt_rank: str = ""
+    pricing_type_hint: str = ""
     description_hint: str = ""
     industry_hint: str = ""
     funding_hint: str = ""
@@ -300,6 +342,10 @@ class LeadOutput(BaseModel):
     exclusion_reason: str = ""
     us_based_status: str = "unknown"
     yc_batch: str = ""
+    crunchbase_url: str = ""
+    funding_summary: str = ""
+    product_hunt_url: str = ""
+    launch_date: str = ""
     growth_hiring_signals: list[str] = Field(default_factory=list)
     decision_maker_profile_url: str = ""
     email_source_url: str = ""

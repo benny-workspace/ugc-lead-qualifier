@@ -80,7 +80,9 @@ PRIMARY_ICP_KEYWORDS: tuple[str, ...] = (
     "meditation",
     "sleep app",
     "nutrition app",
-    "consumer",
+    "consumer tech",
+    "consumer software",
+    "consumer app",
     "b2c",
     "personal finance",
     "photo editor",
@@ -336,8 +338,8 @@ def evaluate_icp_precheck(
             matched_verticals=matched_primary[:3] or matched_secondary[:3],
         )
 
-    # 5. Tier classification
-    if matched_primary or (accelerators and consumer_hits >= 1):
+    # 5. Tier classification (DTC/CPG physical brands take Secondary unless clearly consumer tech/app)
+    if matched_primary or (accelerators and (consumer_hits >= 1 or "consumer" in text_lower)):
         tier = "Primary (Consumer Tech / Accelerator)"
         verticals = list(dict.fromkeys(matched_primary[:5]))
     elif matched_secondary:

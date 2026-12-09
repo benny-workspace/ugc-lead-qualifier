@@ -70,6 +70,27 @@ COLUMN_ALIASES: dict[str, set[str]] = {
         "yc_profile_url",
         "profile_url",
     },
+    "crunchbase_profile_url": {
+        "crunchbase_url",
+        "crunchbaseurl",
+        "crunchbase",
+        "cb_url",
+    },
+    "product_hunt_url": {
+        "producthunturl",
+        "product_hunt_url",
+        "ph_url",
+    },
+    "launch_date": {
+        "launchdate",
+        "launch_date",
+        "featuredat",
+        "featured_at",
+    },
+    "pricing_type": {
+        "pricingtype",
+        "pricing_type",
+    },
     "yc_slug": {
         "slug",
         "company_slug",
@@ -86,6 +107,7 @@ COLUMN_ALIASES: dict[str, set[str]] = {
         "one_liner",
         "oneliner",
         "short_description",
+        "shortdescription",
         "long_description",
         "longdescription",
         "tagline",
@@ -100,6 +122,8 @@ COLUMN_ALIASES: dict[str, set[str]] = {
         "industries",
         "category",
         "categories",
+        "industrygroups",
+        "industry_groups",
         "subindustry",
         "vertical",
         "sector",
@@ -112,9 +136,18 @@ COLUMN_ALIASES: dict[str, set[str]] = {
         "funding_stage",
         "stage",
         "total_funding",
+        "totalfunding",
+        "lastfundingtype",
+        "last_round_type",
         "raised",
         "investors",
         "accelerator",
+        "crunchbase_funding_summary",
+    },
+    "last_funding_date": {
+        "lastfundingat",
+        "last_funding_at",
+        "last_funding_date",
     },
     "location": {
         "location",
@@ -131,6 +164,8 @@ COLUMN_ALIASES: dict[str, set[str]] = {
         "teamsize",
         "employees",
         "employee_count",
+        "employeecount",
+        "numemployeesenum",
         "headcount",
         "size",
     },
@@ -357,12 +392,24 @@ def parse_companies_csv(csv_content: str, warnings: list[str] | None = None) -> 
         raw_name = _pick_mapped_value(norm_row, "company_name")
         raw_website = _pick_mapped_value(norm_row, "website")
 
-        # Handle case where `url` column holds a YC profile URL while `website` holds official site
+        # Handle case where `url` column holds a YC, Crunchbase, or Product Hunt profile URL while `website` holds official site
         yc_profile_url = normalize_url(_pick_mapped_value(norm_row, "yc_profile_url"))
+        cb_profile_url = normalize_url(_pick_mapped_value(norm_row, "crunchbase_profile_url"))
+        ph_profile_url = normalize_url(_pick_mapped_value(norm_row, "product_hunt_url"))
         if "ycombinator.com/companies/" in raw_website.lower() and not yc_profile_url:
             yc_profile_url = normalize_url(raw_website)
             raw_website = norm_row.get("website", "") or norm_row.get("company_website", "")
             if "ycombinator.com/companies/" in raw_website.lower():
+                raw_website = ""
+        elif "crunchbase.com/organization/" in raw_website.lower() and not cb_profile_url:
+            cb_profile_url = normalize_url(raw_website)
+            raw_website = norm_row.get("website", "") or norm_row.get("company_website", "")
+            if "crunchbase.com/organization/" in raw_website.lower():
+                raw_website = ""
+        elif "producthunt.com/" in raw_website.lower() and not ph_profile_url:
+            ph_profile_url = normalize_url(raw_website)
+            raw_website = norm_row.get("website", "") or norm_row.get("company_website", "")
+            if "producthunt.com/" in raw_website.lower():
                 raw_website = ""
 
         website = normalize_url(raw_website)
@@ -372,21 +419,27 @@ def parse_companies_csv(csv_content: str, warnings: list[str] | None = None) -> 
 
         company_name = raw_name or domain_to_display_name(website)
         yc_batch = _pick_mapped_value(norm_row, "yc_batch")
-        funding_hint = _pick_mapped_value(norm_row, "funding")
+        last_funding_date = _pick_mapped_value(norm_row, "last_funding_date")
+        funding_parts: list[str] = []
+        for f_key in ("lastfundingtype", "last_round_type", "funding_stage", "totalfunding", "total_funding", "funding", "stage", "raised", "investors"):
+            fv = norm_row.get(f_key, "").strip()
+            if fv and fv not in funding_parts:
+                funding_parts.append(fv)
+        funding_hint = " | ".join(funding_parts) if funding_parts else _pick_mapped_value(norm_row, "funding")
         if yc_batch and "y combinator" not in funding_hint.lower() and "yc" not in funding_hint.lower():
-            funding_hint = f"Y Combinator {yc_batch}" + (f"; {funding_hint}" if funding_hint else "")
+            funding_hint = f"Y Combinator {yc_batch}" + (f" | {funding_hint}" if funding_hint else "")
 
-        # Description can combine oneLiner + longDescription if both exist
+        # Description can combine oneLiner + shortDescription + longDescription if present
         desc_parts: list[str] = []
-        for k in ("oneliner", "one_liner", "tagline", "description", "short_description", "long_description", "longdescription"):
+        for k in ("oneliner", "one_liner", "shortdescription", "short_description", "tagline", "description", "long_description", "longdescription"):
             val = norm_row.get(k, "").strip()
             if val and val not in desc_parts:
                 desc_parts.append(val)
         description_hint = " — ".join(desc_parts)[:700] if desc_parts else _pick_mapped_value(norm_row, "description")[:700]
 
-        # Industry can combine industry + subindustry + tags
+        # Industry can combine industry + subindustry + categories + industryGroups + tags
         ind_parts: list[str] = []
-        for k in ("industry", "subindustry", "category", "vertical", "tags", "industries"):
+        for k in ("industry", "subindustry", "category", "categories", "industrygroups", "industry_groups", "vertical", "tags", "industries"):
             val = norm_row.get(k, "").strip()
             if val and val not in ind_parts:
                 ind_parts.append(val)
@@ -429,6 +482,11 @@ def parse_companies_csv(csv_content: str, warnings: list[str] | None = None) -> 
                 yc_slug=_pick_mapped_value(norm_row, "yc_slug").lower(),
                 yc_profile_url=yc_profile_url,
                 yc_batch=yc_batch,
+                crunchbase_profile_url=cb_profile_url,
+                last_funding_date=last_funding_date,
+                product_hunt_url=ph_profile_url,
+                product_hunt_launch_date=_pick_mapped_value(norm_row, "launch_date"),
+                pricing_type_hint=_pick_mapped_value(norm_row, "pricing_type"),
                 description_hint=description_hint,
                 industry_hint=industry_hint,
                 funding_hint=funding_hint,
@@ -520,14 +578,38 @@ def _merge_leads(primary: CompanyLead, incoming: CompanyLead) -> CompanyLead:
         primary.yc_profile_url = incoming.yc_profile_url
     if not primary.yc_batch and incoming.yc_batch:
         primary.yc_batch = incoming.yc_batch
+    if not primary.crunchbase_profile_url and incoming.crunchbase_profile_url:
+        primary.crunchbase_profile_url = incoming.crunchbase_profile_url
+    if not primary.last_funding_date and incoming.last_funding_date:
+        primary.last_funding_date = incoming.last_funding_date
+    for inv in incoming.investors_hint:
+        if inv not in primary.investors_hint:
+            primary.investors_hint.append(inv)
+    for tech in incoming.tech_stack_hints:
+        if tech not in primary.tech_stack_hints:
+            primary.tech_stack_hints.append(tech)
+    if not primary.product_hunt_url and incoming.product_hunt_url:
+        primary.product_hunt_url = incoming.product_hunt_url
+    if not primary.product_hunt_launch_date and incoming.product_hunt_launch_date:
+        primary.product_hunt_launch_date = incoming.product_hunt_launch_date
+    if incoming.product_hunt_upvotes > primary.product_hunt_upvotes:
+        primary.product_hunt_upvotes = incoming.product_hunt_upvotes
+    if not primary.product_hunt_rank and incoming.product_hunt_rank:
+        primary.product_hunt_rank = incoming.product_hunt_rank
+    if not primary.pricing_type_hint and incoming.pricing_type_hint:
+        primary.pricing_type_hint = incoming.pricing_type_hint
     if not primary.description_hint and incoming.description_hint:
         primary.description_hint = incoming.description_hint
     elif incoming.description_hint and len(incoming.description_hint) > len(primary.description_hint) + 30:
         primary.description_hint = incoming.description_hint
     if not primary.industry_hint and incoming.industry_hint:
         primary.industry_hint = incoming.industry_hint
+    elif incoming.industry_hint and incoming.industry_hint.lower() not in primary.industry_hint.lower():
+        primary.industry_hint = f"{primary.industry_hint}, {incoming.industry_hint}"
     if not primary.funding_hint and incoming.funding_hint:
         primary.funding_hint = incoming.funding_hint
+    elif incoming.funding_hint and incoming.funding_hint.lower() not in primary.funding_hint.lower():
+        primary.funding_hint = f"{primary.funding_hint} | {incoming.funding_hint}"
     if not primary.location_hint and incoming.location_hint:
         primary.location_hint = incoming.location_hint
     if not primary.team_size_hint and incoming.team_size_hint:
