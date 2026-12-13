@@ -10,3 +10,6 @@ apify_storage/
 mcp/apify_yc_mcp.json
 tests/
 .git/
+
+.venv-local/
+pending.csv

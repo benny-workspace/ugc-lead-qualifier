@@ -150,6 +150,8 @@ These controls estimate current-run compute and AI spend. Monitor upstream charg
 
 ## 6. Local Setup & Testing
 
+For local scoring through a signed-in Antigravity CLI session, see [the Windows launcher and local runner guide](ANTIGRAVITY.md).
+
 ### Install Dependencies (Python 3.11+)
 ```bash
 cd ugc-lead-qualifier

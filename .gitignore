@@ -12,3 +12,6 @@ mcp/apify_yc_mcp.json
 *.egg-info/
 dist/
 build/
+
+.venv-local/
+pending.csv
