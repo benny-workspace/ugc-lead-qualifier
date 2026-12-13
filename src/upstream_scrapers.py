@@ -737,6 +737,8 @@ _APIFY_FAILOVER_TYPES: frozenset[str] = frozenset({
 })
 _APIFY_FAILOVER_PHRASES: tuple[str, ...] = (
     "monthly usage",
+    "maximum usage",
+    "billing cycle",
     "hard limit",
     "usage limit",
     "limit exceeded",

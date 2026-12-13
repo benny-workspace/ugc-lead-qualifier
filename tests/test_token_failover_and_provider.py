@@ -114,6 +114,39 @@ def test_apify_token_pool_fails_over_on_quota_and_sticks_to_working_token(monkey
     assert all("apify_api_exhausted" not in w and "apify_api_healthy" not in w for w in warnings)
 
 
+def test_apify_aborted_billing_cycle_triggers_failover(monkeypatch):
+    calls: list[str] = []
+
+    def fake_client(token: str | None = None):
+        class _Actor:
+            async def call(self, **kwargs):
+                calls.append(token or "")
+                if token == "apify_api_exhausted_1111111111":
+                    return {
+                        "status": "ABORTED",
+                        "statusMessage": "Actor aborted. You've reached the maximum usage for your current billing cycle.",
+                        "defaultDatasetId": "ds-partial",
+                    }
+                return {"status": "SUCCEEDED", "defaultDatasetId": "ds-ok"}
+
+        class _Dataset:
+            async def iterate_items(self, **kwargs):
+                yield {"name": "Recovered", "website": "https://recovered.test"}
+
+        return SimpleNamespace(actor=lambda _aid: _Actor(), dataset=lambda _did: _Dataset())
+
+    monkeypatch.setattr(upstream, "_apify_client", fake_client)
+    warnings: list[str] = []
+    pool = upstream.ApifyTokenPool(
+        ["apify_api_exhausted_1111111111", "apify_api_backup_2222222222"],
+        warnings=warnings,
+    )
+    rows = asyncio.run(upstream._call_upstream_actor("omkar-cloud/crunchbase-scraper", {}, token_pool=pool))
+    assert rows == [{"name": "Recovered", "website": "https://recovered.test"}]
+    assert calls == ["apify_api_exhausted_1111111111", "apify_api_backup_2222222222"]
+    assert any("token #2" in w.lower() for w in warnings)
+
+
 def test_dataset_fetch_fails_over_when_dataset_belongs_to_second_token(monkeypatch):
     class NotFoundError(RuntimeError):
         status_code = 404
