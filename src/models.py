@@ -100,6 +100,8 @@ class ActorInput(BaseModel):
     # Stage 4: AI Provider, Gemini & Run Modes
     ai_provider: Literal["gemini", "antigravity"] = Field(default="gemini", alias="aiProvider")
     antigravity_cli: str = Field(default="agy", alias="antigravityCli")
+    require_revenue_quote: bool = Field(default=True, alias="requireRevenueQuote")
+    require_business_email: bool = Field(default=False, alias="requireBusinessEmail")
     gemini_model: str = Field(default="gemini-2.5-flash", alias="geminiModel")
     gemini_api_key: str = Field(default="", alias="geminiApiKey")
     disable_ai: bool = Field(default=False, alias="disableAi")

@@ -448,6 +448,16 @@ class WebsiteEnricher:
         best_by_type: dict[str, tuple[int, str]] = {}
         seen_urls: set[str] = {norm_base}
 
+        ats_career_hosts = (
+            "jobs.ashbyhq.com",
+            "boards.greenhouse.io",
+            "job-boards.greenhouse.io",
+            "jobs.lever.co",
+            "apply.workable.com",
+            "wellfound.com",
+            "workatastartup.com",
+        )
+
         for a in soup.find_all("a", href=True):
             href = str(a.get("href") or "").strip()
             if not href or href.startswith(("#", "mailto:", "tel:", "javascript:")):
@@ -455,14 +465,22 @@ class WebsiteEnricher:
             full_url = normalize_url(urljoin(base_url + "/", href))
             if not full_url or full_url in seen_urls:
                 continue
-            if extract_root_domain(full_url) != base_domain:
+            parsed_url = urlparse(full_url)
+            host_lower = parsed_url.netloc.lower()
+            is_ats_careers = any(host_lower == h or host_lower.endswith("." + h) for h in ats_career_hosts)
+            if extract_root_domain(full_url) != base_domain and not is_ats_careers:
                 continue
-            if ASSET_EXTENSION_RE.search(urlparse(full_url).path):
+            if ASSET_EXTENSION_RE.search(parsed_url.path):
                 continue
 
-            path_lower = urlparse(full_url).path.lower()
+            path_lower = parsed_url.path.lower()
             anchor_text = a.get_text(" ", strip=True).lower()
-            combined = f"{path_lower} {anchor_text}"
+            if is_ats_careers:
+                prev = best_by_type.get("careers")
+                if prev is None or 31 < prev[0]:
+                    best_by_type["careers"] = (31, full_url)
+                seen_urls.add(full_url)
+                continue
 
             for page_type, priority, keywords in PAGE_PRIORITY_RULES:
                 if any(kw in path_lower or kw.lstrip("/") in anchor_text for kw in keywords):

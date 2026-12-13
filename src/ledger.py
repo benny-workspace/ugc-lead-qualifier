@@ -33,6 +33,7 @@ class Ledger:
             "qualification-v2", settings.min_qualification_score, settings.ai_provider, settings.gemini_model,
             settings.max_pages_per_company, settings.excluded_companies,
             settings.industry_preferences, settings.disable_ai,
+            settings.require_revenue_quote, settings.require_business_email,
         ])
 
     async def freeze(self, leads: list[CompanyLead], raw_count: int) -> str:

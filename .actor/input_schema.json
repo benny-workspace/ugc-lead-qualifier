@@ -372,6 +372,18 @@
       "default": "gemini",
       "sectionCaption": "4. AI Provider & Execution Mode"
     },
+    "requireRevenueQuote": {
+      "title": "Require Verbatim $ARR/$MRR Quote on Website",
+      "type": "boolean",
+      "description": "When true, only marks leads qualified if a verbatim >$20k MRR or >$240k ARR quote appears on a fetched page. When false, qualifies on verified buying intent (growth hiring or creator program) + live product + US B2C ICP + confirmed decision-maker + funded/monetized scale evidence.",
+      "default": true
+    },
+    "requireBusinessEmail": {
+      "title": "Require Publicly Sourced Business Email",
+      "type": "boolean",
+      "description": "When true, only marks leads qualified if a publicly sourced business email was extracted from fetched pages or upstream directories (never guessed).",
+      "default": false
+    },
     "geminiModel": {
       "title": "Gemini Model Identifier",
       "type": "string",

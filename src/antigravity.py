@@ -170,6 +170,8 @@ async def run(
                 enriched=enriched,
                 gemini_out=evaluation,
                 min_qualification_score=settings.min_qualification_score,
+                require_revenue_quote=settings.require_revenue_quote,
+                require_business_email=settings.require_business_email,
             )
             result.ai_evaluation_mode = "antigravity"
             save(folder / f"{key}.json", result.model_dump_json())
@@ -214,7 +216,11 @@ async def run(
                 prompt = build_gemini_prompt(enriched, settings.industry_preferences)
                 evaluation = await asyncio.to_thread(ask_cli, executable, prompt)
                 result = apply_post_validation_guardrails(
-                    enriched=enriched, gemini_out=evaluation, min_qualification_score=settings.min_qualification_score,
+                    enriched=enriched,
+                    gemini_out=evaluation,
+                    min_qualification_score=settings.min_qualification_score,
+                    require_revenue_quote=settings.require_revenue_quote,
+                    require_business_email=settings.require_business_email,
                 )
                 result.ai_evaluation_mode = "antigravity"
             save(folder / f"{key}.json", result.model_dump_json())
@@ -395,6 +401,8 @@ async def run_input_config(
                 enriched=enriched,
                 gemini_out=evaluation,
                 min_qualification_score=actor_input.min_qualification_score,
+                require_revenue_quote=actor_input.require_revenue_quote,
+                require_business_email=actor_input.require_business_email,
             )
             res.ai_evaluation_mode = "antigravity"
             save(result_path, res.model_dump_json())

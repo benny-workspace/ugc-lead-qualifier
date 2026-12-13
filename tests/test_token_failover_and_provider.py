@@ -351,3 +351,58 @@ def test_input_config_prepare_and_import_roundtrip(tmp_path, monkeypatch):
     summary = json.loads((out_dir / "RUN_SUMMARY.json").read_text())
     assert summary["ai_provider"] == "antigravity"
     assert summary["qualified_above_threshold"] == 1
+
+
+def test_configurable_revenue_and_email_gates():
+    from src.models import ContactEmailRecord, FounderRecord
+    from src.qualifier import apply_post_validation_guardrails
+
+    url = "https://pulseai.mock.test"
+    evaluation = _FakeGeminiClient().models.generate_content(model="", contents="PulseAI Wellness").parsed
+    evaluation.revenue_quote = ""
+    evaluation.revenue_url = ""
+    evaluation.score_breakdown.evidence_of_ability_to_pay.evidence_type = "hypothesis"
+
+    enriched = EnrichedCompany(
+        lead={"company_name": "PulseAI Wellness", "website": url},
+        official_website=url,
+        enrichment_status="complete",
+        us_based_status="confirmed_us",
+        evidence_urls=[url],
+        launch_status_evidence=["Live iOS App Store listing linked"],
+        funding_evidence=["Listed in Y Combinator batch W25"],
+        pricing_monetization_evidence=["Public pricing observed ($12.99/mo)"],
+        growth_hiring_signals=["Hiring: Head of Growth"],
+        decision_makers=[FounderRecord(name="Maya Lin", title="Co-Founder & CEO", source_url=url)],
+        pages_fetched=[PageSnapshot(url=url, page_type="homepage", status_code=200, text_excerpt="Live consumer app")],
+    )
+
+    # Strict revenue quote mode -> blocked
+    strict = apply_post_validation_guardrails(
+        enriched=enriched, gemini_out=evaluation, min_qualification_score=75,
+        require_revenue_quote=True, require_business_email=False,
+    )
+    assert strict.qualified is False
+
+    # Buying-intent + funded/monetized scale mode without email gate -> qualified
+    buying_intent = apply_post_validation_guardrails(
+        enriched=enriched, gemini_out=evaluation, min_qualification_score=75,
+        require_revenue_quote=False, require_business_email=False,
+    )
+    assert buying_intent.qualified is True
+
+    # With require_business_email=True and no email -> blocked; with public email -> qualified
+    missing_email = apply_post_validation_guardrails(
+        enriched=enriched, gemini_out=evaluation, min_qualification_score=75,
+        require_revenue_quote=False, require_business_email=True,
+    )
+    assert missing_email.qualified is False
+    enriched.business_emails = [
+        ContactEmailRecord(email="growth@pulseai.mock.test", source_url=url, email_verification_status="not_checked")
+    ]
+    with_email = apply_post_validation_guardrails(
+        enriched=enriched, gemini_out=evaluation, min_qualification_score=75,
+        require_revenue_quote=False, require_business_email=True,
+    )
+    assert with_email.qualified is True
+    assert with_email.business_email == "growth@pulseai.mock.test"

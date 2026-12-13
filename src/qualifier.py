@@ -245,6 +245,8 @@ def apply_post_validation_guardrails(
     enriched: EnrichedCompany,
     gemini_out: GeminiQualificationOutput,
     min_qualification_score: int,
+    require_revenue_quote: bool = True,
+    require_business_email: bool = False,
 ) -> LeadOutput:
     """Deterministically enforce rubric caps, unknown=0, contact provenance, and ICP exclusions."""
     raw_bd = gemini_out.score_breakdown
@@ -324,6 +326,10 @@ def apply_post_validation_guardrails(
     ):
         blockers.append("Missing decision-maker")
     for key, criterion in validated_breakdown.items():
+        if key == "evidence_of_ability_to_pay" and not require_revenue_quote:
+            if criterion["score"] <= 0 or criterion["evidence_type"] == "unknown":
+                blockers.append(f"Unconfirmed criterion: {key}")
+            continue
         if criterion["score"] <= 0 or criterion["evidence_type"] != "confirmed":
             blockers.append(f"Unconfirmed criterion: {key}")
     if not any("live " in signal.lower() for signal in enriched.launch_status_evidence):
@@ -342,18 +348,25 @@ def apply_post_validation_guardrails(
         validated_breakdown["evidence_of_ability_to_pay"].update(
             source_url=source, quote=gemini_out.revenue_quote.strip()
         )
-    else:
+    elif require_revenue_quote:
         blockers.append("No sourced MRR above $20k or ARR above $240k")
+    else:
+        # Without verbatim revenue quote, still require real collected funding or monetization scale evidence
+        if not (enriched.funding_evidence or enriched.pricing_monetization_evidence):
+            blockers.append("No collected funding or monetization scale evidence")
     if not enriched.evidence_urls:
         blockers.append("No evidence URLs")
-    if blockers:
-        review_required = True
 
     # Strictly ground email & source URL in collected evidence ONLY (never LLM-generated!)
     best_email = _select_best_email(enriched.business_emails)
     business_email = best_email.email if best_email else ""
     email_source_url = best_email.source_url if best_email else ""
     email_verification_status = best_email.email_verification_status if best_email else "not_checked"
+    if require_business_email and not business_email:
+        blockers.append("Missing publicly sourced business email")
+
+    if blockers:
+        review_required = True
 
     # Strictly ground observation_evidence_url in collected evidence_urls
     obs_url = (gemini_out.observation_evidence_url or "").strip()
@@ -634,6 +647,8 @@ class GeminiQualifier:
                     enriched=enriched,
                     gemini_out=parsed,
                     min_qualification_score=self.actor_input.min_qualification_score,
+                    require_revenue_quote=self.actor_input.require_revenue_quote,
+                    require_business_email=self.actor_input.require_business_email,
                 )
 
             except Exception as exc:
@@ -775,6 +790,8 @@ class AntigravityQualifier:
                 enriched=enriched,
                 gemini_out=parsed,
                 min_qualification_score=self.actor_input.min_qualification_score,
+                require_revenue_quote=self.actor_input.require_revenue_quote,
+                require_business_email=self.actor_input.require_business_email,
             )
             result.ai_evaluation_mode = "antigravity"
             return result
