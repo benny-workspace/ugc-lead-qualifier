@@ -61,18 +61,19 @@ def sort_leads(leads: list[LeadOutput]) -> list[LeadOutput]:
     )
 
 
-def render_leads_csv(leads: list[LeadOutput]) -> str:
-    """Serialize LeadOutput records to a clean UTF-8 CSV preserving original input columns."""
+def render_leads_csv(leads: list[LeadOutput], *, include_original_fields: bool = True) -> str:
+    """Serialize LeadOutput records to a clean UTF-8 CSV, optionally preserving original input columns."""
     # Collect all original input column names across records in stable discovery order
     reserved = set(PRIMARY_CSV_COLUMNS)
     orig_col_map: dict[str, str] = {}  # original_key -> output_csv_column_name
-    for lead in leads:
-        for orig_key in lead.original_fields:
-            clean_key = str(orig_key).strip()
-            if not clean_key or clean_key in orig_col_map:
-                continue
-            csv_col = f"input_{clean_key}" if clean_key in reserved else clean_key
-            orig_col_map[clean_key] = csv_col
+    if include_original_fields:
+        for lead in leads:
+            for orig_key in lead.original_fields:
+                clean_key = str(orig_key).strip()
+                if not clean_key or clean_key in orig_col_map:
+                    continue
+                csv_col = f"input_{clean_key}" if clean_key in reserved else clean_key
+                orig_col_map[clean_key] = csv_col
 
     fieldnames = PRIMARY_CSV_COLUMNS + list(orig_col_map.values())
     buf = io.StringIO()

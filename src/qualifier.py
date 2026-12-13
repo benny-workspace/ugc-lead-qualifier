@@ -40,8 +40,22 @@ RUBRIC_MAX_SCORES: dict[str, int] = {
     "identifiable_decision_maker": 10,
 }
 
-# Generic inbox prefixes ranked lower than direct named/growth emails
-GENERIC_INBOX_PREFIXES = ("info@", "support@", "help@", "contact@", "hello@", "team@", "press@", "media@", "sales@")
+# Generic inbox prefixes ranked below direct named/growth emails
+GENERIC_INBOX_PREFIXES = (
+    "info@", "support@", "help@", "care@", "customercare@", "customerservice@",
+    "contact@", "hello@", "hi@", "hey@", "team@", "press@", "pr@", "comms@",
+    "media@", "sales@", "business@", "community@", "concierge@", "questions@",
+)
+
+# Administrative / HR / legal inboxes ranked lowest when outreach-friendly addresses exist
+LOW_PRIORITY_INBOX_PREFIXES = (
+    "careers@", "career@", "jobs@", "job@", "hr@", "recruiting@", "recruit@",
+    "talent@", "people@", "privacy@", "dataprivacy@", "dpo@", "legal@", "dmca@",
+    "security@", "abuse@", "compliance@", "billing@", "accounting@", "accounts@",
+    "accommodations", "accessibility@", "noreply@", "no-reply@", "donotreply@",
+    "payerops@", "investor@", "investors@", "ir@", "unsubscribe@", "postmaster@",
+    "webmaster@", "admin@",
+)
 
 
 def score_to_qualification_status(score: int) -> str:
@@ -81,11 +95,18 @@ def _select_best_email(
         em_dom = lower.rsplit("@", 1)[1] if "@" in lower else ""
         # Strongly prefer emails on the company's own domain over third-party mentions
         domain_rank = 0 if (norm_co and (em_dom == norm_co or em_dom.endswith("." + norm_co))) else 1
-        if any(k in lower for k in ("growth@", "marketing@", "creators@", "partnerships@", "brand@", "founder@", "founders@")):
+        if lower.startswith((
+            "growth@", "marketing@", "creators@", "creator@", "affiliates@", "affiliate@",
+            "ambassadors@", "ambassador@", "partnerships@", "partners@", "partner@",
+            "brand@", "collabs@", "collab@", "influencers@", "influencer@", "founder@",
+            "founders@", "ceo@",
+        )):
             return (domain_rank, 0, lower)
+        if lower.startswith(LOW_PRIORITY_INBOX_PREFIXES):
+            return (domain_rank, 4, lower)
         if not lower.startswith(GENERIC_INBOX_PREFIXES):
             return (domain_rank, 1, lower)
-        if lower.startswith(("hello@", "contact@", "press@", "team@")):
+        if lower.startswith(("hello@", "hi@", "contact@", "press@", "pr@", "comms@", "media@", "team@", "business@", "community@")):
             return (domain_rank, 2, lower)
         return (domain_rank, 3, lower)
 

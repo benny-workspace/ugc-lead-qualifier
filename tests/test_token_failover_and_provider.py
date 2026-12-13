@@ -406,3 +406,34 @@ def test_configurable_revenue_and_email_gates():
     )
     assert with_email.qualified is True
     assert with_email.business_email == "growth@pulseai.mock.test"
+
+
+def test_select_best_email_prioritizes_outreach_over_hr_and_privacy():
+    from src.models import ContactEmailRecord
+    from src.qualifier import _select_best_email
+
+    noom_emails = [
+        ContactEmailRecord(email="accommodations-help@noom.com", source_url="https://noom.com"),
+        ContactEmailRecord(email="comms@noom.com", source_url="https://noom.com"),
+        ContactEmailRecord(email="partners@noom.com", source_url="https://noom.com"),
+    ]
+    assert _select_best_email(noom_emails, company_domain="noom.com").email == "partners@noom.com"
+
+    stepful_emails = [
+        ContactEmailRecord(email="recruiting@stepful.com", source_url="https://stepful.com"),
+        ContactEmailRecord(email="info@stepful.com", source_url="https://stepful.com"),
+        ContactEmailRecord(email="hello@stepful.com", source_url="https://stepful.com"),
+    ]
+    assert _select_best_email(stepful_emails, company_domain="stepful.com").email == "hello@stepful.com"
+
+    zbiotics_emails = [
+        ContactEmailRecord(email="careers@zbiotics.com", source_url="https://zbiotics.com"),
+        ContactEmailRecord(email="info@zbiotics.com", source_url="https://zbiotics.com"),
+        ContactEmailRecord(email="pr@zbiotics.com", source_url="https://zbiotics.com"),
+    ]
+    assert _select_best_email(zbiotics_emails, company_domain="zbiotics.com").email == "pr@zbiotics.com"
+
+    # Still falls back to careers@ if it is the only valid public company email
+    only_careers = [ContactEmailRecord(email="careers@brand.com", source_url="https://brand.com")]
+    assert _select_best_email(only_careers, company_domain="brand.com").email == "careers@brand.com"
+
