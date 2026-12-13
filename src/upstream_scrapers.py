@@ -1078,40 +1078,40 @@ async def load_upstream_data(
                 )
                 return leads, jobs
 
-            # 1) michael.g/y-combinator-scraper
+            # 1) michael.g/y-combinator-scraper (requires single `url` string per run)
             yc_urls = [u.strip() for u in actor_input.yc_directory_urls if u.strip()]
             if actor_input.run_yc_companies_scraper and yc_urls:
-                companies_input = {
-                    "urls": yc_urls,
-                    "scrapeFounders": True,
-                    "scrapeOpenJobs": False,
-                    "maxCompanies": actor_input.yc_scraper_max_companies,
-                    "maxConcurrency": min(actor_input.max_concurrency, 3),
-                }
-                try:
-                    invoked_scrapers.append(YC_COMPANIES_ACTOR_ID)
-                    raw_companies = await _call_upstream_actor(YC_COMPANIES_ACTOR_ID, companies_input)
-                    for item in raw_companies:
-                        lead = parse_yc_company_item(item)
-                        if lead:
-                            leads.append(lead)
-                    logger.info("Upstream %s returned %d companies", YC_COMPANIES_ACTOR_ID, len(raw_companies))
-                except Exception as exc:
-                    msg = f"Upstream call to {YC_COMPANIES_ACTOR_ID} failed: {redact_secrets(str(exc))}"
-                    logger.warning(msg)
-                    raise RuntimeError(msg) from exc
+                invoked_scrapers.append(YC_COMPANIES_ACTOR_ID)
+                total_yc_raw = 0
+                for yc_url in yc_urls:
+                    companies_input = {
+                        "url": yc_url,
+                        "scrape_founders": True,
+                        "scrape_open_jobs": False,
+                        "max_companies": actor_input.yc_scraper_max_companies,
+                    }
+                    try:
+                        raw_companies = await _call_upstream_actor(YC_COMPANIES_ACTOR_ID, companies_input)
+                        total_yc_raw += len(raw_companies)
+                        for item in raw_companies:
+                            lead = parse_yc_company_item(item)
+                            if lead:
+                                leads.append(lead)
+                    except Exception as exc:
+                        msg = f"Upstream call to {YC_COMPANIES_ACTOR_ID} failed: {redact_secrets(str(exc))}"
+                        logger.warning(msg)
+                        raise RuntimeError(msg) from exc
+                logger.info("Upstream %s returned %d companies", YC_COMPANIES_ACTOR_ID, total_yc_raw)
 
             # 2) parsebird/yc-jobs-scraper
             if actor_input.run_yc_jobs_scraper:
                 jobs_input: dict[str, Any] = {
-                    "keywords": actor_input.yc_jobs_keywords or ["growth", "marketing", "ugc", "social"],
-                    "roles": ["marketing"],
-                    "location": "United States",
-                    "includeDescription": False,
+                    "roleFilter": "marketing",
+                    "locationFilter": "United States",
                     "maxResults": actor_input.yc_jobs_max_results,
                 }
-                if actor_input.yc_jobs_batches:
-                    jobs_input["batches"] = actor_input.yc_jobs_batches
+                if actor_input.yc_jobs_keywords:
+                    jobs_input["searchQuery"] = " ".join(actor_input.yc_jobs_keywords[:3])
 
                 try:
                     invoked_scrapers.append(YC_JOBS_ACTOR_ID)
@@ -1156,8 +1156,10 @@ async def load_upstream_data(
             omkar_locations = [l.strip() for l in actor_input.crunchbase_omkar_locations if l.strip()]
             if actor_input.run_crunchbase_omkar and (omkar_companies or omkar_industries):
                 omkar_input: dict[str, Any] = {
-                    "maxItems": actor_input.crunchbase_omkar_max_items,
-                    "fullCompanyProfiles": actor_input.crunchbase_omkar_full_profiles,
+                    "maxCompaniesPerSearch": actor_input.crunchbase_omkar_max_items,
+                    "fullProfiles": actor_input.crunchbase_omkar_full_profiles,
+                    "operatingStatus": "active",
+                    "websiteContacts": "homepage",
                 }
                 if omkar_companies:
                     omkar_input["companies"] = omkar_companies
@@ -1183,14 +1185,15 @@ async def load_upstream_data(
             # 5) maximedupre/product-hunt-scraper
             if actor_input.run_product_hunt:
                 ph_input: dict[str, Any] = {
+                    "resultType": "products",
                     "target": actor_input.product_hunt_target or "weekly",
-                    "maxResults": actor_input.product_hunt_max_results,
+                    "maxNbItemsToScrape": actor_input.product_hunt_max_results,
                     "shouldIncludeTeam": actor_input.product_hunt_include_team,
                     "maxTeamMembersPerProduct": 5,
                     "shouldIncludeMakerEmails": actor_input.product_hunt_include_maker_emails,
                     "shouldIncludeLaunches": False,
                     "shouldIncludeComments": False,
-                    "resolveWebsites": True,
+                    "shouldFindOfficialWebsite": True,
                     "shouldIncludePromotedListings": False,
                     "shouldScrapeOnlyFeaturedLaunches": actor_input.product_hunt_only_featured,
                 }
@@ -1200,7 +1203,7 @@ async def load_upstream_data(
                     ph_input["endDate"] = actor_input.product_hunt_end_date.strip()
                 ph_urls = [u.strip() for u in actor_input.product_hunt_page_urls if u.strip()]
                 if ph_urls:
-                    ph_input["pageUrls"] = ph_urls
+                    ph_input["productHuntPageUrls"] = ph_urls
 
                 try:
                     invoked_scrapers.append(PRODUCT_HUNT_ACTOR_ID)
