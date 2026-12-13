@@ -209,10 +209,20 @@ class _FakeGeminiClient:
         self.models = self._Models()
 
 
-def test_end_to_end_3_mock_companies_pipeline() -> None:
-    root = Path(__file__).resolve().parent.parent
-    companies_csv = root / "sample_data" / "mock_3_companies.csv"
-    jobs_csv = root / "sample_data" / "mock_yc_jobs.csv"
+def test_end_to_end_3_mock_companies_pipeline(tmp_path: Path) -> None:
+    companies_csv = tmp_path / "companies.csv"
+    companies_csv.write_text(
+        "company_name,website,industry,location,CRM Lead ID\n"
+        "PulseAI Wellness,https://pulseai.mock.test,Consumer wellness app,USA,LEAD-001\n"
+        "KubeVault Enterprise,https://kubevault.mock.test,B2B enterprise software,USA,\n"
+        "QuietBrand Labs,,,,\n",
+        encoding="utf-8",
+    )
+    jobs_csv = tmp_path / "jobs.csv"
+    jobs_csv.write_text(
+        "company_name,website,title\nPulseAI Wellness,https://pulseai.mock.test,Head of Growth\n",
+        encoding="utf-8",
+    )
 
     def handler(request: httpx.Request) -> httpx.Response:
         key = str(request.url).rstrip("/")
@@ -246,10 +256,10 @@ def test_end_to_end_3_mock_companies_pipeline() -> None:
     assert len(results) == 3
     assert summary.processed_companies == 3
     assert summary.growth_jobs_matched == 1
-    assert summary.qualified_above_threshold == 1
+    assert summary.qualified_above_threshold == 0
     assert summary.icp_excluded_count == 1
-    assert summary.token_usage.api_calls == 3
-    assert summary.token_usage.total_tokens == 3660
+    assert summary.token_usage.api_calls == 1
+    assert summary.token_usage.total_tokens == 1220
     assert summary.token_usage.estimated_gemini_cost_usd > 0
 
     # Verify required Section 9 keys exist on every exported JSON record
@@ -263,6 +273,8 @@ def test_end_to_end_3_mock_companies_pipeline() -> None:
     assert top.qualification_score == 91
     assert top.qualification_status == "High-priority candidate"
     assert top.meets_min_score is True
+    assert top.review_required is True
+    assert "Unconfirmed criterion: evidence_of_ability_to_pay" in top.missing_information
     assert top.icp_excluded is False
     assert top.decision_maker == "Maya Lin"
     assert top.decision_maker_profile_url == "https://linkedin.com/in/mayalin"

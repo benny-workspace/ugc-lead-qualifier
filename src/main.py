@@ -14,10 +14,13 @@ from src.csv_ingestion import (
     parse_companies_csv,
     parse_jobs_csv,
 )
+from src import crm
+from src.icp import evaluate_icp_precheck
+from src.ledger import Ledger
 from src.enrichment import WebsiteEnricher
 from src.exporter import build_run_summary, export_to_apify, sort_leads
-from src.models import ActorInput, CompanyLead, GrowthJobSignal, LeadOutput, RunSummary
-from src.qualifier import GeminiQualifier, RUBRIC_MAX_SCORES
+from src.models import ActorInput, CompanyLead, EnrichedCompany, GrowthJobSignal, LeadOutput, RunSummary
+from src.qualifier import GeminiQualifier, RUBRIC_MAX_SCORES, build_non_ai_lead_output
 from src.upstream_scrapers import attach_growth_jobs_to_leads, load_upstream_data
 from src.utils import BudgetTracker, redact_secrets, utc_now_iso
 
@@ -64,20 +67,10 @@ def _build_error_record(lead: CompanyLead, err_message: str) -> LeadOutput:
     )
 
 
-async def run_pipeline(
-    actor_input: ActorInput,
-    *,
-    http_client: httpx.AsyncClient | None = None,
-    genai_client: Any | None = None,
-    per_domain_delay_secs: float = 0.5,
-    respect_robots: bool = True,
-) -> tuple[list[LeadOutput], RunSummary]:
-    """Run the full Scrape-First / CSV -> Enrichment -> Gemini Qualification -> Sort pipeline."""
-    budget = BudgetTracker(max_estimated_cost_usd=actor_input.max_estimated_cost_usd)
-    warnings: list[str] = []
+async def _discover(
+    actor_input: ActorInput, warnings: list[str], invoked_scrapers: list[str],
+) -> tuple[list[CompanyLead], int]:
     errors: list[str] = []
-    invoked_scrapers: list[str] = []
-
     raw_leads: list[CompanyLead] = []
     all_jobs: list[GrowthJobSignal] = []
 
@@ -114,46 +107,76 @@ async def run_pipeline(
         except Exception as exc:
             warn_msg = f"Failed to load optional jobs CSV: {redact_secrets(str(exc))}"
             logger.warning(warn_msg)
-            warnings.append(warn_msg)
+            errors.append(warn_msg)
 
-    total_raw_records = len(raw_leads)
-    if total_raw_records == 0:
-        warnings.append(
-            "No input leads were found. Provide csvUrl/csvText, ycCompaniesDatasetId/ycJobsDatasetId, "
-            "or enable runUpstreamScrapers=true."
-        )
-        summary = build_run_summary(
-            actor_input=actor_input,
-            leads=[],
-            budget=budget,
-            upstream_scrapers_invoked=invoked_scrapers,
-            total_raw_records=0,
-            deduplicated_records=0,
-            skipped_due_to_max_companies=0,
-            skipped_due_to_budget_cap=0,
-            growth_jobs_matched=0,
-            warnings=warnings,
-            errors=errors,
-        )
-        return [], summary
-
+    if errors:
+        raise RuntimeError("Input source failure. Refusing a partial batch: " + " | ".join(errors + warnings))
     # --- Stage 3: Deduplicate & Join Growth Hiring Signals ---
     deduped = deduplicate_leads(raw_leads)
     attach_growth_jobs_to_leads(deduped, all_jobs)
-    growth_jobs_matched = sum(len(lead.open_growth_jobs) for lead in deduped)
+    return deduped, len(raw_leads)
 
-    # Enforce maxCompanies cap after deduplication
-    skipped_max = max(0, len(deduped) - actor_input.max_companies)
-    if skipped_max > 0:
-        warnings.append(
-            f"Input contained {len(deduped)} deduplicated companies; capped processing at maxCompanies={actor_input.max_companies} "
-            f"({skipped_max} skipped to control budget)."
-        )
-    target_leads = deduped[: actor_input.max_companies]
+
+def _prefilter(lead: CompanyLead, settings: ActorInput) -> EnrichedCompany | None:
+    check = evaluate_icp_precheck(
+        company_name=lead.company_name, domain=lead.normalized_domain or lead.website,
+        industry_hint=lead.industry_hint, location_hint=lead.location_hint,
+        combined_text=lead.description_hint, excluded_companies=settings.excluded_companies,
+    )
+    if not check.icp_excluded and check.us_based_status != "non_us":
+        return None
+    return EnrichedCompany(
+        lead=lead, icp_tier="Excluded", icp_excluded=True, us_based_status=check.us_based_status,
+        exclusion_reason=check.exclusion_reason or "Outside US target geography",
+    )
+
+
+async def run_pipeline(
+    actor_input: ActorInput,
+    *,
+    store: Any = None,
+    http_client: httpx.AsyncClient | None = None,
+    genai_client: Any | None = None,
+    per_domain_delay_secs: float = 0.5,
+    respect_robots: bool = True,
+) -> tuple[list[LeadOutput], RunSummary]:
+    """Run the full Scrape-First / CSV -> Enrichment -> Gemini Qualification -> Sort pipeline."""
+    if actor_input.company_offset and actor_input.run_upstream_scrapers:
+        raise ValueError("companyOffset requires stable inputs. Reuse dataset IDs and disable live scrapers.")
+    budget = BudgetTracker(max_estimated_cost_usd=actor_input.max_estimated_cost_usd)
+    qualifier = GeminiQualifier(actor_input, budget, genai_client=genai_client)
+    if not (actor_input.disable_ai or actor_input.dry_run or genai_client or qualifier.api_key):
+        raise ValueError("Configure GEMINI_API_KEY before discovery or explicitly set disableAi=true.")
+    warnings: list[str] = []
+    errors: list[str] = []
+    invoked_scrapers: list[str] = []
+
+    ledger = Ledger(store, actor_input) if store is not None and not actor_input.dry_run else None
+    discovery_id = actor_input.discovery_id
+    start = actor_input.company_offset
+    stop = start + actor_input.max_companies
+    if discovery_id:
+        sources = {"csv_url", "csv_text", "jobs_csv_url", "jobs_csv_text"}
+        has_input = any(value for name, value in actor_input if name.endswith("_dataset_id") or name in sources)
+        if not ledger or actor_input.run_upstream_scrapers or has_input:
+            raise ValueError("Resume with a lead store and discoveryId alone. Remove live, dry-run and source inputs.")
+        target_leads, total, total_raw_records = await ledger.read_batch(discovery_id)
+    else:
+        deduped, total_raw_records = await _discover(actor_input, warnings, invoked_scrapers)
+        total = len(deduped)
+        target_leads = deduped[start:stop]
+        if ledger and total:
+            discovery_id = await ledger.freeze(deduped, total_raw_records)
+            logger.info("Saved discoveryId=%s", discovery_id)
+    if not total:
+        warnings.append("No leads found. Check input sources and scraper settings.")
+    growth_jobs_matched = sum(len(lead.open_growth_jobs) for lead in target_leads)
+    skipped_max = max(0, total - stop)
+    if skipped_max:
+        warnings.append(f"{skipped_max} companies remain after this batch.")
 
     # --- Stage 4 & 5: Concurrent Polite Enrichment + Gemini Qualification ---
     semaphore = asyncio.Semaphore(actor_input.max_concurrency)
-    qualifier = GeminiQualifier(actor_input, budget, genai_client=genai_client)
     results: list[LeadOutput] = []
     skipped_budget = 0
     budget_lock = asyncio.Lock()
@@ -173,18 +196,35 @@ async def run_pipeline(
                         skipped_budget += 1
                         return None
 
+                if ledger:
+                    cached = await ledger.lookup(lead)
+                    if cached is not None:
+                        return cached
                 try:
-                    enriched = await enricher.enrich_company(
-                        lead,
-                        excluded_companies=actor_input.excluded_companies,
-                        dry_run=actor_input.dry_run,
-                    )
-                    return await qualifier.qualify(enriched, warnings)
+                    enriched = None if actor_input.dry_run else _prefilter(lead, actor_input)
+                    if enriched is None:
+                        enriched = await enricher.enrich_company(
+                            lead, excluded_companies=actor_input.excluded_companies, dry_run=actor_input.dry_run,
+                        )
+                    if enriched.icp_excluded and not actor_input.dry_run:
+                        result = build_non_ai_lead_output(
+                            enriched=enriched, mode="excluded", note=enriched.exclusion_reason,
+                        )
+                    elif not enriched.pages_fetched and not (actor_input.dry_run or actor_input.disable_ai):
+                        result = build_non_ai_lead_output(
+                            enriched=enriched, mode="incomplete", note="No website pages available for verification.",
+                        )
+                    else:
+                        result = await qualifier.qualify(enriched, warnings)
                 except Exception as exc:
                     err_text = f"Error processing '{lead.company_name}': {redact_secrets(str(exc))}"
                     logger.exception(err_text)
                     errors.append(err_text)
                     return _build_error_record(lead, str(exc))
+
+                if ledger:
+                    await ledger.save(lead, result)
+                return result
 
         processed = await asyncio.gather(*(_process_one(lead) for lead in target_leads))
         results = [r for r in processed if r is not None]
@@ -202,13 +242,18 @@ async def run_pipeline(
         budget=budget,
         upstream_scrapers_invoked=invoked_scrapers,
         total_raw_records=total_raw_records,
-        deduplicated_records=len(deduped),
+        deduplicated_records=total,
         skipped_due_to_max_companies=skipped_max,
         skipped_due_to_budget_cap=skipped_budget,
         growth_jobs_matched=growth_jobs_matched,
         warnings=warnings,
         errors=errors,
     )
+    summary.discovery_id = discovery_id
+    if ledger:
+        summary.research_cache_hits = ledger.hits
+        if skipped_max and not skipped_budget:
+            summary.next_company_offset = stop
     return sorted_results, summary
 
 
@@ -237,8 +282,19 @@ async def main() -> None:
             actor_input.gemini_model,
         )
 
-        leads, summary = await run_pipeline(actor_input)
+        if actor_input.sync_crm:
+            if actor_input.dry_run or actor_input.disable_ai:
+                raise ValueError("syncCrm requires full scoring")
+            crm.configuration()
+        store = None if actor_input.dry_run else await Actor.open_key_value_store(name=actor_input.lead_store)
+        leads, summary = await run_pipeline(actor_input, store=store)
+        if actor_input.sync_crm:
+            async with httpx.AsyncClient(timeout=15) as client:
+                await crm.sync(leads, summary, store, client)
         await export_to_apify(leads=leads, summary=summary)
+
+        if summary.crm_failed:
+            raise RuntimeError("CRM delivery incomplete. See RUN_SUMMARY.json and retry the same discovery batch.")
 
         Actor.log.info(
             "Completed ugc-lead-qualifier | processed=%d | qualified(>=%d)=%d | excluded=%d | "

@@ -8,7 +8,7 @@ Unified connectors for all 5 upstream Apify Actors:
 5. maximedupre/product-hunt-scraper (Product Hunt dated launches, upvotes, ranks, makers, pricing)
 
 Supports BOTH:
-- Direct invocation via Apify SDK / ApifyClientAsync (when runUpstreamScrapers=true)
+- Direct invocation via ApifyClientAsync (when runUpstreamScrapers=true)
 - Zero-cost ingestion of existing Apify Dataset IDs produced by the MCP connectors
 """
 
@@ -692,13 +692,13 @@ def attach_growth_jobs_to_leads(
         return 0
 
     by_slug: dict[str, CompanyLead] = {}
-    by_name: dict[str, CompanyLead] = {}
+    by_name: dict[str, CompanyLead | None] = {}
     for lead in leads:
         if lead.yc_slug:
             by_slug[lead.yc_slug.lower()] = lead
         norm = normalize_company_name(lead.company_name)
         if norm:
-            by_name[norm] = lead
+            by_name[norm] = None if norm in by_name else lead
 
     matched_count = 0
     for job in growth_jobs:
@@ -709,6 +709,8 @@ def attach_growth_jobs_to_leads(
             norm_job_co = normalize_company_name(job.company_name)
             if norm_job_co in by_name:
                 target = by_name[norm_job_co]
+                if target and job.company_slug and target.yc_slug:
+                    continue  # conflicting slugs
 
         if target is None:
             continue
@@ -722,19 +724,19 @@ def attach_growth_jobs_to_leads(
     return matched_count
 
 
-async def _fetch_dataset_items(dataset_id: str, limit: int = 500) -> list[dict[str, Any]]:
-    """Fetch items from an Apify Dataset via ApifyClientAsync using APIFY_TOKEN."""
-    token = os.getenv("APIFY_TOKEN", "").strip()
-    if not token:
-        raise RuntimeError(
-            f"Cannot fetch Apify dataset '{dataset_id}' without APIFY_TOKEN environment variable."
-        )
+def _apify_client():
     from apify_client import ApifyClientAsync
 
-    client = ApifyClientAsync(token=token)
-    dataset_client = client.dataset(dataset_id)
-    page = await dataset_client.list_items(limit=limit, clean=True)
-    return list(page.items or [])
+    token = os.getenv("APIFY_TOKEN", "").strip()
+    if not token:
+        raise RuntimeError("APIFY_TOKEN is required for upstream Actors and datasets.")
+    return ApifyClientAsync(token=token)
+
+
+async def _fetch_dataset_items(dataset_id: str) -> list[dict[str, Any]]:
+    dataset = _apify_client().dataset(dataset_id)
+    # Paginate before deduplication. Empty rows must not affect page offsets.
+    return [row async for row in dataset.iterate_items(skip_hidden=True) if row]
 
 
 async def _call_upstream_actor(
@@ -742,40 +744,14 @@ async def _call_upstream_actor(
     run_input: dict[str, Any],
     timeout_secs: int = 180,
 ) -> list[dict[str, Any]]:
-    """Invoke an upstream Apify Actor using Actor.call (cloud) or ApifyClientAsync (local)."""
-    token = os.getenv("APIFY_TOKEN", "").strip()
-    in_apify_cloud = bool(os.getenv("APIFY_IS_AT_HOME"))
-
-    if in_apify_cloud:
-        from apify import Actor
-
-        run = await Actor.call(
-            actor_id=actor_id,
-            run_input=run_input,
-            timeout_secs=timeout_secs,
-        )
-        if not run or not run.get("defaultDatasetId"):
-            raise RuntimeError(f"Upstream Actor '{actor_id}' finished without a defaultDatasetId.")
-        dataset = await Actor.open_dataset(id=run["defaultDatasetId"])
-        data = await dataset.get_data(clean=True)
-        return list(data.items or [])
-
-    if not token:
-        raise RuntimeError(
-            f"Cannot call upstream Apify Actor '{actor_id}' locally without APIFY_TOKEN in environment."
-        )
-
-    from apify_client import ApifyClientAsync
-
-    client = ApifyClientAsync(token=token)
-    run = await client.actor(actor_id).call(
-        run_input=run_input,
-        timeout_secs=timeout_secs,
+    """Use the same client contract locally and on Apify."""
+    run = await _apify_client().actor(actor_id).call(
+        run_input=run_input, timeout_secs=timeout_secs,
     )
-    if not run or not run.get("defaultDatasetId"):
-        raise RuntimeError(f"Upstream Actor '{actor_id}' did not return a dataset.")
-    page = await client.dataset(run["defaultDatasetId"]).list_items(clean=True)
-    return list(page.items or [])
+    if not run or run.get("status") != "SUCCEEDED" or not run.get("defaultDatasetId"):
+        status = run.get("status") if run else "missing run"
+        raise RuntimeError(f"Upstream Actor {actor_id} returned no usable dataset (status={status}).")
+    return await _fetch_dataset_items(run["defaultDatasetId"])
 
 
 async def load_upstream_data(
@@ -785,11 +761,12 @@ async def load_upstream_data(
 ) -> tuple[list[CompanyLead], list[GrowthJobSignal]]:
     """Execute Stage 1 (Scrape First) or read existing MCP/Apify datasets across YC & Crunchbase.
 
-    Supports all 4 upstream Actors:
+    Supports all 5 upstream Actors:
     - michael.g/y-combinator-scraper
     - parsebird/yc-jobs-scraper
     - memo23/crunchbase-scraper
     - omkar-cloud/crunchbase-scraper
+    - maximedupre/product-hunt-scraper
     """
     leads: list[CompanyLead] = []
     jobs: list[GrowthJobSignal] = []
@@ -798,7 +775,7 @@ async def load_upstream_data(
     if actor_input.yc_companies_dataset_id.strip():
         ds_id = actor_input.yc_companies_dataset_id.strip()
         try:
-            items = await _fetch_dataset_items(ds_id, limit=max(actor_input.max_companies * 3, 50))
+            items = await _fetch_dataset_items(ds_id)
             for item in items:
                 lead = parse_yc_company_item(item)
                 if lead:
@@ -807,12 +784,12 @@ async def load_upstream_data(
         except Exception as exc:
             msg = f"Failed to load ycCompaniesDatasetId '{ds_id}': {redact_secrets(str(exc))}"
             logger.warning(msg)
-            warnings.append(msg)
+            raise RuntimeError(msg) from exc
 
     if actor_input.yc_jobs_dataset_id.strip():
         ds_id = actor_input.yc_jobs_dataset_id.strip()
         try:
-            items = await _fetch_dataset_items(ds_id, limit=max(actor_input.yc_jobs_max_results, 100))
+            items = await _fetch_dataset_items(ds_id)
             for item in items:
                 job, job_lead = parse_yc_job_item(item)
                 if job and job.is_growth_role:
@@ -823,12 +800,12 @@ async def load_upstream_data(
         except Exception as exc:
             msg = f"Failed to load ycJobsDatasetId '{ds_id}': {redact_secrets(str(exc))}"
             logger.warning(msg)
-            warnings.append(msg)
+            raise RuntimeError(msg) from exc
 
     if actor_input.crunchbase_memo23_dataset_id.strip():
         ds_id = actor_input.crunchbase_memo23_dataset_id.strip()
         try:
-            items = await _fetch_dataset_items(ds_id, limit=max(actor_input.max_companies * 3, 50))
+            items = await _fetch_dataset_items(ds_id)
             for item in items:
                 lead = parse_crunchbase_memo23_item(item)
                 if lead:
@@ -837,12 +814,12 @@ async def load_upstream_data(
         except Exception as exc:
             msg = f"Failed to load crunchbaseMemo23DatasetId '{ds_id}': {redact_secrets(str(exc))}"
             logger.warning(msg)
-            warnings.append(msg)
+            raise RuntimeError(msg) from exc
 
     if actor_input.crunchbase_omkar_dataset_id.strip():
         ds_id = actor_input.crunchbase_omkar_dataset_id.strip()
         try:
-            items = await _fetch_dataset_items(ds_id, limit=max(actor_input.max_companies * 3, 50))
+            items = await _fetch_dataset_items(ds_id)
             for item in items:
                 lead = parse_crunchbase_omkar_item(item)
                 if lead:
@@ -851,12 +828,12 @@ async def load_upstream_data(
         except Exception as exc:
             msg = f"Failed to load crunchbaseOmkarDatasetId '{ds_id}': {redact_secrets(str(exc))}"
             logger.warning(msg)
-            warnings.append(msg)
+            raise RuntimeError(msg) from exc
 
     if actor_input.product_hunt_dataset_id.strip():
         ds_id = actor_input.product_hunt_dataset_id.strip()
         try:
-            items = await _fetch_dataset_items(ds_id, limit=max(actor_input.max_companies * 3, 50))
+            items = await _fetch_dataset_items(ds_id)
             for item in items:
                 lead = parse_product_hunt_item(item)
                 if lead:
@@ -865,7 +842,7 @@ async def load_upstream_data(
         except Exception as exc:
             msg = f"Failed to load productHuntDatasetId '{ds_id}': {redact_secrets(str(exc))}"
             logger.warning(msg)
-            warnings.append(msg)
+            raise RuntimeError(msg) from exc
 
     # --- 1B. Optional Live Upstream Execution (skipped in dryRun to protect credits!) ---
     if actor_input.run_upstream_scrapers:
@@ -899,7 +876,7 @@ async def load_upstream_data(
             except Exception as exc:
                 msg = f"Upstream call to {YC_COMPANIES_ACTOR_ID} failed: {redact_secrets(str(exc))}"
                 logger.warning(msg)
-                warnings.append(msg)
+                raise RuntimeError(msg) from exc
 
         # 2) parsebird/yc-jobs-scraper
         if actor_input.run_yc_jobs_scraper:
@@ -926,7 +903,7 @@ async def load_upstream_data(
             except Exception as exc:
                 msg = f"Upstream call to {YC_JOBS_ACTOR_ID} failed: {redact_secrets(str(exc))}"
                 logger.warning(msg)
-                warnings.append(msg)
+                raise RuntimeError(msg) from exc
 
         # 3) memo23/crunchbase-scraper
         memo23_urls = [u.strip() for u in actor_input.crunchbase_memo23_start_urls if u.strip()]
@@ -948,7 +925,7 @@ async def load_upstream_data(
             except Exception as exc:
                 msg = f"Upstream call to {CRUNCHBASE_MEMO23_ACTOR_ID} failed: {redact_secrets(str(exc))}"
                 logger.warning(msg)
-                warnings.append(msg)
+                raise RuntimeError(msg) from exc
 
         # 4) omkar-cloud/crunchbase-scraper
         omkar_companies = [c.strip() for c in actor_input.crunchbase_omkar_companies if c.strip()]
@@ -978,7 +955,7 @@ async def load_upstream_data(
             except Exception as exc:
                 msg = f"Upstream call to {CRUNCHBASE_OMKAR_ACTOR_ID} failed: {redact_secrets(str(exc))}"
                 logger.warning(msg)
-                warnings.append(msg)
+                raise RuntimeError(msg) from exc
 
         # 5) maximedupre/product-hunt-scraper
         if actor_input.run_product_hunt:
@@ -1013,7 +990,7 @@ async def load_upstream_data(
             except Exception as exc:
                 msg = f"Upstream call to {PRODUCT_HUNT_ACTOR_ID} failed: {redact_secrets(str(exc))}"
                 logger.warning(msg)
-                warnings.append(msg)
+                raise RuntimeError(msg) from exc
 
     return leads, jobs
 

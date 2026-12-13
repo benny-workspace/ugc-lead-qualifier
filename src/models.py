@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import Any, Literal
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 
 class ActorInput(BaseModel):
@@ -70,6 +70,11 @@ class ActorInput(BaseModel):
     jobs_csv_text: str = Field(default="", alias="jobsCsvText")
 
     # Stage 3: Qualification, ICP & Budget Controls
+    lead_store: str = Field(default="ugc-leads", alias="leadStore", pattern=r"^[a-z0-9][a-z0-9-]{0,61}$")
+    discovery_id: str = Field(default="", alias="discoveryId", pattern=r"^(?:[a-f0-9]{32})?$")
+    research_ttl_hours: int = Field(default=168, ge=0, le=720, alias="researchTtlHours")
+    sync_crm: bool = Field(default=False, alias="syncCrm")
+    company_offset: int = Field(default=0, ge=0, alias="companyOffset")
     max_companies: int = Field(default=10, ge=1, le=500, alias="maxCompanies")
     min_qualification_score: int = Field(default=75, ge=0, le=100, alias="minQualificationScore")
     industry_preferences: list[str] = Field(
@@ -249,6 +254,8 @@ class GeminiScoreBreakdown(BaseModel):
 class GeminiQualificationOutput(BaseModel):
     """Structured JSON schema enforced on Gemini via google-genai response_schema."""
 
+    revenue_quote: str = Field(default="", description="Verbatim company revenue quote from a fetched page. Empty if unavailable.")
+    revenue_url: str = Field(default="", description="Fetched URL containing the revenue quote.")
     industry: str = Field(description="Specific B2C/B2B industry category grounded in evidence, or 'Unknown'.")
     product_description: str = Field(description="1-2 sentence factual description of what the company sells.")
     icp_tier: Literal[
@@ -309,6 +316,11 @@ class TokenUsage(BaseModel):
 
 class LeadOutput(BaseModel):
     """Final exported record matching all required Section 9 fields plus ICP & contact metadata."""
+
+    @computed_field
+    @property
+    def qualified(self) -> bool:
+        return self.meets_min_score and not self.review_required and not self.icp_excluded
 
     # Required core fields (Section 9 exact keys)
     company_name: str
@@ -373,6 +385,13 @@ class RunSummary(BaseModel):
     skipped_due_to_budget_cap: int = 0
     growth_jobs_matched: int = 0
     counts_by_status: dict[str, int] = Field(default_factory=dict)
+    discovery_id: str = ""
+    research_cache_hits: int = 0
+    crm_synced: int = 0
+    crm_unchanged: int = 0
+    crm_failed: int = 0
+    company_offset: int = 0
+    next_company_offset: int | None = None
     qualified_above_threshold: int = 0
     min_qualification_score: int = 75
     icp_excluded_count: int = 0

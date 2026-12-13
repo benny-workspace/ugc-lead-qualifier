@@ -31,7 +31,7 @@ from src.models import ActorInput
 
 
 async def run_live_10_companies() -> tuple[list, object]:
-    csv_path = ROOT_DIR / "sample_data" / "real_10_companies.csv"
+    csv_path = Path(os.environ["LIVE_COMPANIES_CSV"])
     has_gemini_key = bool(os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY"))
 
     actor_input = ActorInput(
@@ -68,10 +68,10 @@ def test_live_10_real_companies() -> None:
     # Ensure at least half of real sites responded cleanly without unexpected crash
     fetched_count = sum(1 for r in results if r.enrichment_status in {"complete", "partial"})
     assert fetched_count >= 5
-    # Datadog pure B2B enterprise control should be flagged excluded and low priority
-    datadog = next(r for r in results if r.company_name == "Datadog")
-    assert datadog.icp_excluded is True
-    assert datadog.qualification_status == "Low priority"
+    # The supplied CSV must include a pure B2B enterprise control.
+    control = next(r for r in results if r.company_name == os.environ["LIVE_B2B_CONTROL"])
+    assert control.icp_excluded is True
+    assert control.qualification_status == "Low priority"
 
 
 if __name__ == "__main__":

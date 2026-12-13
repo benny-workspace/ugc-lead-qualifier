@@ -660,7 +660,7 @@ def deduplicate_leads(leads: list[CompanyLead]) -> list[CompanyLead]:
     deduped: list[CompanyLead] = []
     index_by_domain: dict[str, int] = {}
     index_by_slug: dict[str, int] = {}
-    index_by_name: dict[str, int] = {}
+    index_by_name: dict[str, int | None] = {}
 
     for lead in leads:
         domain = lead.normalized_domain or extract_root_domain(lead.website)
@@ -673,7 +673,14 @@ def deduplicate_leads(leads: list[CompanyLead]) -> list[CompanyLead]:
         elif slug and slug in index_by_slug:
             existing_idx = index_by_slug[slug]
         elif norm_name and norm_name in index_by_name:
-            existing_idx = index_by_name[norm_name]
+            candidate = index_by_name[norm_name]
+            if candidate is not None:
+                prior = deduped[candidate]
+                prior_domain = prior.normalized_domain or extract_root_domain(prior.website)
+                if not (domain and prior_domain and domain != prior_domain) and not (
+                    slug and prior.yc_slug and slug != prior.yc_slug.lower()
+                ):
+                    existing_idx = candidate
 
         if existing_idx is not None:
             merged = _merge_leads(deduped[existing_idx], lead)
@@ -693,6 +700,6 @@ def deduplicate_leads(leads: list[CompanyLead]) -> list[CompanyLead]:
             if slug:
                 index_by_slug[slug] = idx
             if norm_name:
-                index_by_name[norm_name] = idx
+                index_by_name[norm_name] = None if norm_name in index_by_name else idx
 
     return deduped

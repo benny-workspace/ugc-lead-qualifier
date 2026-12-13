@@ -3,11 +3,12 @@
   "fields": {},
   "views": {
     "overview": {
-      "title": "Qualified UGC Leads",
+      "title": "All researched leads",
       "transformation": {
         "fields": [
           "company_name",
           "website",
+          "qualified",
           "qualification_score",
           "qualification_status",
           "icp_tier",
@@ -28,6 +29,7 @@
         "properties": {
           "company_name": { "label": "Company", "format": "text" },
           "website": { "label": "Website", "format": "link" },
+          "qualified": { "label": "Qualified for CRM", "format": "boolean" },
           "qualification_score": { "label": "Score", "format": "number" },
           "qualification_status": { "label": "Status", "format": "text" },
           "icp_tier": { "label": "ICP Tier", "format": "text" },

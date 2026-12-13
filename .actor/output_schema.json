@@ -13,7 +13,7 @@
     "qualifiedLeadsCsv": {
       "type": "string",
       "title": "Download Qualified Leads Only (CSV)",
-      "description": "Filtered CSV containing only non-excluded leads meeting or exceeding minQualificationScore.",
+      "description": "Filtered CSV containing only qualified leads meeting the score and evidence requirements with no pending review.",
       "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/QUALIFIED_LEADS.csv"
     },
     "runSummary": {

@@ -265,6 +265,40 @@
       "maximum": 500,
       "sectionCaption": "3. Qualification, ICP & Budget Controls"
     },
+    "leadStore": {
+      "title": "Persistent Apify store",
+      "description": "Use a separate named store per client. Keep the same name to resume batches.",
+      "type": "string",
+      "editor": "textfield",
+      "default": "ugc-leads"
+    },
+    "discoveryId": {
+      "title": "Resume saved discovery",
+      "description": "Use discovery_id from RUN_SUMMARY.json with companyOffset. Clear all source inputs.",
+      "type": "string",
+      "editor": "textfield"
+    },
+    "researchTtlHours": {
+      "title": "Reuse complete research for this many hours",
+      "description": "Zero forces fresh research. Changed lead data or scoring settings invalidate the result.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 720,
+      "default": 168
+    },
+    "syncCrm": {
+      "title": "Deliver qualified companies to CRM",
+      "description": "Requires CRM_WEBHOOK_URL and CRM_WEBHOOK_TOKEN in the Actor environment. Full scoring only.",
+      "type": "boolean",
+      "default": false
+    },
+    "companyOffset": {
+      "title": "Companies to skip after deduplication",
+      "type": "integer",
+      "description": "For repeatable batches only. Reuse the same ordered CSV or frozen datasets with live scrapers off.",
+      "minimum": 0,
+      "default": 0
+    },
     "minQualificationScore": {
       "title": "Minimum Qualification Score",
       "type": "integer",

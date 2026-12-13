@@ -75,7 +75,7 @@ After running any combination of those MCP tools, pass their resulting Dataset I
 The Actor automatically **merges and cross-references YC, Crunchbase, YC Jobs, and Product Hunt records** before enriching websites and qualifying with Gemini.
 
 ### Workflow B — Automated One-Click "Scrape First -> Then Qualify" Inside the Actor
-Set `runUpstreamScrapers: true` and enable whichever of the 5 scrapers you want (`runYcCompaniesScraper`, `runYcJobsScraper`, `runCrunchbaseMemo23`, `runCrunchbaseOmkar`, `runProductHunt`). See `sample_data/input_all_5_scrapers.example.json` for a full copy-paste template.
+Set `runUpstreamScrapers: true` and enable whichever of the 5 scrapers you want (`runYcCompaniesScraper`, `runYcJobsScraper`, `runCrunchbaseMemo23`, `runCrunchbaseOmkar`, `runProductHunt`).
 
 ### Workflow C — Manual CSV Upload / URL / Key-Value Store / Pasted CSV
 Export CSVs from any Apify Actor (YC, Crunchbase, Product Hunt, or custom lists) and pass via `csvUrl` / `csvText` (plus optional `jobsCsvUrl` / `jobsCsvText`). Varying headers (including Apify flattened columns like `founders/0/name`) are mapped automatically.
@@ -106,19 +106,40 @@ Export CSVs from any Apify Actor (YC, Crunchbase, Product Hunt, or custom lists)
 Every run writes to Apify Storage:
 1. **Default Dataset** — All processed companies sorted highest `qualification_score` first, including rejected, excluded, and incomplete leads, with all required Section 9 fields plus ICP metadata and `original_fields`.
 2. **Key-Value Store → `OUTPUT.csv`** — Downloadable full CSV (sorted highest score first, preserving original input columns).
-3. **Key-Value Store → `QUALIFIED_LEADS.csv`** — Downloadable filtered CSV containing non-excluded leads meeting `minQualificationScore`.
+3. **Key-Value Store → `QUALIFIED_LEADS.csv`** — Only rows with `qualified=true`. Use this field for automation. A high score alone can still require review.
 4. **Key-Value Store → `RUN_SUMMARY.json`** — Deduplication stats, growth jobs matched, ICP exclusions, Gemini token counts, and estimated API + Apify compute spend.
 
 ---
 
+### Batch processing and qualification
+
+1. Run discovery with your CSV, Apify dataset IDs or live scraper settings. Choose a private named Apify key-value store with `leadStore` (default `ugc-leads`). Use one store per client. Start with `companyOffset=0` and up to 500 companies per batch.
+2. The Actor deduplicates the discovery results in memory and saves the ordered companies and hiring signals in 50-record chunks. Each non-dry run with fresh inputs creates a snapshot. Keep the `discovery_id` from `RUN_SUMMARY.json` or the log.
+3. To continue, set `discoveryId` to that ID, `companyOffset` to `next_company_offset`, and keep the same store, exclusion list and scoring settings. Remove CSV and dataset inputs and set `runUpstreamScrapers=false`. Resume reads only the relevant chunks and incurs no new upstream scraper calls.
+4. Inspect errors, quota warnings and budget skips before advancing. A null next offset means either the end of the snapshot or a budget stop. Retry a partial batch at the same offset with sufficient budget. Outputs are per run. Run new discovery periodically to pick up changed hiring or launch signals.
+
+The store also holds the latest research per company, keyed by normalized domain with YC slug or input fingerprint as fallback. Unchanged complete results are reusable for `researchTtlHours` (default 168). Set zero to force fresh research. Changes to inputs or scoring settings invalidate reuse. `research_cache_hits` reports reused results. The TTL governs reuse only. Snapshots and results contain company and contact data and remain until you delete them. Restrict access, clean up old snapshots and avoid overlapping runs on the same store. Dry runs skip persistence and CRM delivery.
+
+The score ranks candidates. The qualified export also requires complete unrestricted research, confirmed US location, a target ICP tier, a sourced decision-maker in a target role, live product evidence, growth hiring or a creator program, all six rubric criteria marked confirmed with positive points, and no review flag. The Actor checks a verbatim revenue quote against a fetched page and accepts explicit dollar figures followed by monthly revenue above $20,000 or annual revenue above $240,000, including MRR and ARR. This conservative filter can miss private companies and other revenue formats. A matching quote does not independently verify the reporting period, ownership of the revenue or actual campaign budget. Review `missing_information` and `score_breakdown` in the full output.
+
+Full scoring requires a Gemini key before discovery. Source load failures abort the batch. Upstream Actor charges are separate from the estimated Gemini and compute budget. Calls already in flight may exceed that estimate.
+
+### CRM delivery
+
+Delivery is off by default. Configure `CRM_WEBHOOK_URL` and `CRM_WEBHOOK_TOKEN` as private Actor environment settings. Use an HTTPS endpoint you control that accepts company upserts. Set `syncCrm=true` on each full-scoring batch. The Actor never sends outreach.
+
+- Each POST uses bearer authentication and an `Idempotency-Key`. The JSON contains `operation` set to `upsert`, `external_id` set to the normalized website domain, and `lead` containing the qualified result without raw input columns or the research timestamp.
+- Configure the receiver to upsert by domain, honor the idempotency key and return a 2xx status after accepting the record. The Actor records successful deliveries, skips unchanged payloads, and retries transport failures, 429s and 5xx responses up to twice.
+- Review `crm_synced`, `crm_unchanged` and `crm_failed` in the summary. Delivery failures fail the run after export. Retry the same snapshot and offset. Previously delivered companies that later fail qualification are not automatically removed from the CRM.
+
 ## 5. Budget Controls & Gemini API Quota Notice
 
-Designed to protect a **~$5 Apify credit balance**:
+These controls estimate current-run compute and AI spend. Monitor upstream charges separately.
 - `maxCompanies` (default `10`) — hard cap after deduplication
 - `maxPagesPerCompany` (default `3`) — homepage, pricing/product, about/team/careers only
 - `maxConcurrency` (default `2`) — polite rate-limited fetching with timeouts (12s), bounded retries (2), URL caching, `robots.txt` respect, and anti-bot/CAPTCHA non-bypass
 - `maxEstimatedCostUsd` (default `0.50`) — stops processing remaining leads gracefully if reached
-- `dryRun: true` — validates CSV/deduplication/budget with **zero** web requests, **zero** upstream scraper calls, and **zero** Gemini calls
+- `dryRun: true` — validates CSV/deduplication/budget without website enrichment, live scraper runs or Gemini calls. Remote CSV and dataset inputs still require network access
 
 > **Important Gemini Quota Note:**
 > Having a consumer **Google AI Pro** subscription does **not** guarantee free Gemini Developer API quota. Always verify your API key quota in [Google AI Studio](https://aistudio.google.com/).
@@ -155,6 +176,7 @@ pytest
 ```
 
 ### Run Stage 9: Live 10-Real-Companies Test
+Set `LIVE_COMPANIES_CSV` to your own CSV with 10 distinct companies and `LIVE_B2B_CONTROL` to the exact name of a pure B2B enterprise company in it.
 ```bash
 # Enrichment-only if GEMINI_API_KEY is unset, or full live Gemini scoring if GEMINI_API_KEY is set:
 python tests/test_real_companies.py
@@ -170,10 +192,10 @@ Outputs are written locally to `storage/live_10_test/OUTPUT.csv`, `RESULTS.json`
    ```bash
    npm install -g apify-cli
    ```
-2. Place an input payload in `storage/key_value_stores/default/INPUT.json`, e.g.:
+2. Save your CSV as `storage/companies.csv`. Place an input payload in `storage/key_value_stores/default/INPUT.json`, e.g.:
    ```json
    {
-     "csvUrl": "sample_data/real_10_companies.csv",
+     "csvUrl": "storage/companies.csv",
      "maxCompanies": 10,
      "minQualificationScore": 75,
      "maxPagesPerCompany": 3,

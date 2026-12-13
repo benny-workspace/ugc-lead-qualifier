@@ -16,6 +16,7 @@ PRIMARY_CSV_COLUMNS: list[str] = [
     "qualification_score",
     "qualification_status",
     "meets_min_score",
+    "qualified",
     "icp_tier",
     "icp_excluded",
     "exclusion_reason",
@@ -85,6 +86,7 @@ def render_leads_csv(leads: list[LeadOutput]) -> str:
             "qualification_score": lead.qualification_score,
             "qualification_status": lead.qualification_status,
             "meets_min_score": lead.meets_min_score,
+            "qualified": lead.qualified,
             "icp_tier": lead.icp_tier,
             "icp_excluded": lead.icp_excluded,
             "exclusion_reason": lead.exclusion_reason,
@@ -174,7 +176,13 @@ def build_run_summary(
         skipped_due_to_budget_cap=skipped_due_to_budget_cap,
         growth_jobs_matched=growth_jobs_matched,
         counts_by_status=counts_by_status,
-        qualified_above_threshold=sum(1 for r in leads if r.meets_min_score),
+        company_offset=actor_input.company_offset,
+        next_company_offset=(
+            actor_input.company_offset + len(leads)
+            if skipped_due_to_max_companies and not skipped_due_to_budget_cap and not actor_input.run_upstream_scrapers
+            else None
+        ),
+        qualified_above_threshold=sum(1 for r in leads if r.qualified),
         min_qualification_score=actor_input.min_qualification_score,
         icp_excluded_count=sum(1 for r in leads if r.icp_excluded),
         review_required_count=sum(1 for r in leads if r.review_required),
@@ -198,12 +206,11 @@ async def export_to_apify(
     from apify import Actor
 
     sorted_leads = sort_leads(leads)
-    payloads = [lead.model_dump(mode="json") for lead in sorted_leads]
-    if payloads:
-        await Actor.push_data(payloads)
+    for start in range(0, len(sorted_leads), 50):
+        await Actor.push_data([lead.model_dump(mode="json") for lead in sorted_leads[start:start + 50]])
 
     all_csv = render_leads_csv(sorted_leads)
-    qualified_only = [lead for lead in sorted_leads if lead.meets_min_score]
+    qualified_only = [lead for lead in sorted_leads if lead.qualified]
     qualified_csv = render_leads_csv(qualified_only)
 
     await Actor.set_value("OUTPUT.csv", all_csv, content_type="text/csv; charset=utf-8")
