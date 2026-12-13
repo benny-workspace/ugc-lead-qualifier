@@ -1007,7 +1007,7 @@ async def _fetch_dataset_items(
 async def _call_upstream_actor(
     actor_id: str,
     run_input: dict[str, Any],
-    timeout_secs: int = 180,
+    timeout_secs: int = 480,
     *,
     token_pool: ApifyTokenPool | None = None,
 ) -> list[dict[str, Any]]:
