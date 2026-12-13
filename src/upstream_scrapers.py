@@ -249,12 +249,16 @@ def parse_yc_company_item(item: dict[str, Any]) -> CompanyLead | None:
         name = domain_to_display_name(website)
 
     yc_url = normalize_url(str(item.get("url") or item.get("ycUrl") or ""))
-    cb_url = normalize_url(str(item.get("crunchbaseUrl") or item.get("crunchbase_url") or ""))
+    cb_url = normalize_url(
+        str(item.get("crunchbaseUrl") or item.get("crunchbase_url") or item.get("company_crunchbase") or "")
+    )
     slug = str(item.get("slug") or item.get("companySlug") or "").strip().lower()
+    if not slug and yc_url and "/companies/" in yc_url:
+        slug = yc_url.rstrip("/").rsplit("/companies/", 1)[-1].split("/", 1)[0].strip().lower()
     batch = str(item.get("batch") or item.get("batchCode") or item.get("ycBatch") or "").strip()
 
-    one_liner = str(item.get("oneLiner") or item.get("tagline") or "").strip()
-    long_desc = str(item.get("longDescription") or item.get("description") or "").strip()
+    one_liner = str(item.get("oneLiner") or item.get("short_description") or item.get("tagline") or "").strip()
+    long_desc = str(item.get("longDescription") or item.get("long_description") or item.get("description") or "").strip()
     description_hint = one_liner
     if long_desc and long_desc != one_liner:
         description_hint = f"{one_liner} — {long_desc[:500]}" if one_liner else long_desc[:600]
@@ -269,15 +273,44 @@ def parse_yc_company_item(item: dict[str, Any]) -> CompanyLead | None:
 
     location_parts = [
         _stringify_list(item.get("location")),
+        _stringify_list(item.get("company_location")),
         _stringify_list(item.get("regions")),
     ]
-    location_hint = ", ".join(p for p in location_parts if p)
+    location_hint = ", ".join(p for p in dict.fromkeys(p for p in location_parts if p))
 
     funding_hint = f"Y Combinator {batch}".strip() if batch else ""
     team_size = str(item.get("teamSize") or item.get("team_size") or "").strip()
 
     founders = _parse_founders_list(item.get("founders"), source_url=yc_url)
-    socials = _parse_socials_from_dict(item, source_url=yc_url)
+    # Extract publicly listed founder/company emails if present (never guessed, status defaults to not_checked)
+    known_emails: list[ContactEmailRecord] = []
+    seen_emails: set[str] = set()
+    raw_founders = item.get("founders")
+    if isinstance(raw_founders, list):
+        for f in raw_founders:
+            if not isinstance(f, dict):
+                continue
+            em_obj = f.get("emails")
+            em_val = ""
+            if isinstance(em_obj, dict) and em_obj.get("email"):
+                em_val = str(em_obj["email"]).strip().lower()
+            elif isinstance(f.get("email"), str):
+                em_val = f["email"].strip().lower()
+            if em_val and EMAIL_RE.match(em_val) and em_val not in seen_emails:
+                seen_emails.add(em_val)
+                known_emails.append(
+                    ContactEmailRecord(
+                        email=em_val,
+                        source_url=yc_url or "yc_scraper",
+                        email_verification_status="not_checked",
+                    )
+                )
+
+    social_dict = dict(item)
+    for src_k, dst_k in (("company_linkedin", "linkedinUrl"), ("company_x", "twitterUrl"), ("company_facebook", "facebookUrl")):
+        if item.get(src_k) and not social_dict.get(dst_k):
+            social_dict[dst_k] = item[src_k]
+    socials = _parse_socials_from_dict(social_dict, source_url=yc_url)
 
     # Also capture embedded jobs if michael.g/y-combinator-scraper ran with scrapeOpenJobs=true
     growth_jobs: list[GrowthJobSignal] = []
@@ -324,6 +357,7 @@ def parse_yc_company_item(item: dict[str, Any]) -> CompanyLead | None:
         known_founders=founders,
         open_growth_jobs=growth_jobs,
         known_socials=socials,
+        known_emails=known_emails,
         original_fields=preserved,
     )
 
@@ -443,6 +477,7 @@ def _parse_crunchbase_common(item: dict[str, Any], *, source_label: str) -> Comp
     industry_parts = [
         _stringify_list(item.get("categories")),
         _stringify_list(item.get("industryGroups")),
+        _stringify_list(item.get("industry_groups")),
         _stringify_list(item.get("industries")),
         _stringify_list(item.get("industry")),
     ]
@@ -457,13 +492,23 @@ def _parse_crunchbase_common(item: dict[str, Any], *, source_label: str) -> Comp
     location_hint = _stringify_list(
         item.get("headquarters") or item.get("location") or item.get("hq") or ""
     )
+    if not location_hint:
+        hq_parts = [
+            str(item.get("hq_city") or "").strip(),
+            str(item.get("hq_region") or "").strip(),
+            str(item.get("hq_country") or "").strip(),
+        ]
+        location_hint = ", ".join(p for p in hq_parts if p)
+
     team_size = _normalize_employee_enum(
-        item.get("numEmployeesEnum") or item.get("employeeCount") or item.get("headcount") or ""
+        item.get("numEmployeesEnum") or item.get("employeeCount") or item.get("employee_range") or item.get("headcount") or ""
     )
 
     # Funding evidence (strictly factual from Crunchbase fields)
     total_funding = _format_funding_amount(item.get("totalFunding") or item.get("total_funding") or item.get("total_funding_usd"))
-    last_round = str(item.get("lastFundingType") or item.get("last_round_type") or item.get("funding_stage") or "").strip()
+    last_round = str(
+        item.get("lastFundingType") or item.get("last_round_type") or item.get("funding_last_round_type") or item.get("funding_stage") or ""
+    ).strip()
     last_funding_date = str(item.get("lastFundingAt") or item.get("last_funding_date") or "").strip()
     investors = _extract_string_list(item.get("investors"), max_items=10)
 
@@ -492,9 +537,25 @@ def _parse_crunchbase_common(item: dict[str, Any], *, source_label: str) -> Comp
         funding_parts.append(f"Investors: {', '.join(investors[:5])}")
     funding_hint = " | ".join(funding_parts)
 
-    # People: combine founders + executive leadership, filtering leadership to Katie's target roles
+    # People: combine founders + omkar founder_names/founder_links + executive leadership
     founders = _parse_founders_list(item.get("founders"), source_url=cb_url, default_title="Founder")
     seen_people = {f.name.lower() for f in founders}
+    if item.get("founder_names"):
+        f_names = _extract_string_list(item.get("founder_names"), max_items=10)
+        f_links = _extract_string_list(item.get("founder_links"), max_items=10)
+        for idx, fname in enumerate(f_names):
+            if fname.lower() in seen_people:
+                continue
+            seen_people.add(fname.lower())
+            profile = normalize_url(f_links[idx]) if idx < len(f_links) else ""
+            founders.append(
+                FounderRecord(
+                    name=fname,
+                    title="Founder",
+                    profile_url=profile,
+                    source_url=cb_url or source_label,
+                )
+            )
     for extra_key in ("leadership", "people"):
         extra_people = _parse_founders_list(item.get(extra_key), source_url=cb_url, default_title="")
         for person in extra_people:
@@ -503,19 +564,38 @@ def _parse_crunchbase_common(item: dict[str, Any], *, source_label: str) -> Comp
                 founders.append(person)
     founders.sort(key=lambda d: (rank_decision_maker_title(d.title), d.name.lower()))
 
-    socials = _parse_socials_from_dict(item, source_url=cb_url)
+    social_dict = dict(item)
+    for src_k, dst_k in (
+        ("website_tiktoks", "tiktokUrl"),
+        ("website_instagrams", "instagramUrl"),
+        ("website_youtubes", "youtubeUrl"),
+        ("website_twitters", "twitterUrl"),
+        ("website_linkedins", "linkedinUrl"),
+        ("website_facebooks", "facebookUrl"),
+    ):
+        if item.get(src_k) and not social_dict.get(dst_k):
+            first_social = _extract_string_list(item.get(src_k), max_items=1)
+            if first_social:
+                social_dict[dst_k] = first_social[0]
+    socials = _parse_socials_from_dict(social_dict, source_url=cb_url)
 
-    # Published email if provided by Crunchbase (ALWAYS not_checked, never guessed!)
+    # Published emails if provided by Crunchbase (ALWAYS not_checked, never guessed!)
     emails: list[ContactEmailRecord] = []
-    raw_email = str(item.get("email") or item.get("contactEmail") or "").strip().lower()
-    if raw_email and EMAIL_RE.match(raw_email):
-        emails.append(
-            ContactEmailRecord(
-                email=raw_email,
-                source_url=cb_url or source_label,
-                email_verification_status="not_checked",
+    seen_emails: set[str] = set()
+    for raw_em in (
+        [str(item.get("email") or ""), str(item.get("contactEmail") or "")]
+        + _extract_string_list(item.get("website_emails"), max_items=5)
+    ):
+        cleaned = raw_em.strip().lower()
+        if cleaned and EMAIL_RE.match(cleaned) and cleaned not in seen_emails:
+            seen_emails.add(cleaned)
+            emails.append(
+                ContactEmailRecord(
+                    email=cleaned,
+                    source_url=website or cb_url or source_label,
+                    email_verification_status="not_checked",
+                )
             )
-        )
 
     tech_stack = _extract_string_list(item.get("techStack") or item.get("tech_stack"), max_items=15)
 
