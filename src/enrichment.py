@@ -78,6 +78,12 @@ IGNORED_EMAIL_DOMAINS: tuple[str, ...] = (
     "gravatar.com",
     "apple.com",
     "google.com",
+    "company.com",
+    "acme.com",
+    "northwind.co",
+    "slack.com",
+    "test.com",
+    "yourdomain.com",
 )
 IGNORED_EMAIL_PREFIXES: tuple[str, ...] = (
     "noreply",

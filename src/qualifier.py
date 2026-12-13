@@ -55,21 +55,40 @@ def score_to_qualification_status(score: int) -> str:
     return "Low priority"
 
 
-def _select_best_email(emails: list[ContactEmailRecord]) -> ContactEmailRecord | None:
+_PLACEHOLDER_EMAIL_DOMAINS = frozenset({
+    "company.com", "example.com", "example.org", "domain.com", "yourdomain.com",
+    "acme.com", "northwind.co", "slack.com", "test.com", "email.com",
+})
+
+
+def _select_best_email(
+    emails: list[ContactEmailRecord],
+    company_domain: str = "",
+) -> ContactEmailRecord | None:
     if not emails:
         return None
 
-    def _priority(rec: ContactEmailRecord) -> tuple[int, str]:
-        lower = rec.email.lower()
-        if any(k in lower for k in ("growth@", "marketing@", "creators@", "partnerships@", "brand@", "founder@")):
-            return (0, lower)
-        if not lower.startswith(GENERIC_INBOX_PREFIXES):
-            return (1, lower)
-        if lower.startswith(("hello@", "contact@", "press@", "team@")):
-            return (2, lower)
-        return (3, lower)
+    filtered = [
+        e for e in emails
+        if "@" in e.email and e.email.rsplit("@", 1)[1].lower() not in _PLACEHOLDER_EMAIL_DOMAINS
+    ]
+    pool = filtered or emails
+    norm_co = company_domain.lower().removeprefix("www.")
 
-    return sorted(emails, key=_priority)[0]
+    def _priority(rec: ContactEmailRecord) -> tuple[int, int, str]:
+        lower = rec.email.lower()
+        em_dom = lower.rsplit("@", 1)[1] if "@" in lower else ""
+        # Strongly prefer emails on the company's own domain over third-party mentions
+        domain_rank = 0 if (norm_co and (em_dom == norm_co or em_dom.endswith("." + norm_co))) else 1
+        if any(k in lower for k in ("growth@", "marketing@", "creators@", "partnerships@", "brand@", "founder@", "founders@")):
+            return (domain_rank, 0, lower)
+        if not lower.startswith(GENERIC_INBOX_PREFIXES):
+            return (domain_rank, 1, lower)
+        if lower.startswith(("hello@", "contact@", "press@", "team@")):
+            return (domain_rank, 2, lower)
+        return (domain_rank, 3, lower)
+
+    return sorted(pool, key=_priority)[0]
 
 
 def _select_best_decision_maker(
@@ -358,7 +377,7 @@ def apply_post_validation_guardrails(
         blockers.append("No evidence URLs")
 
     # Strictly ground email & source URL in collected evidence ONLY (never LLM-generated!)
-    best_email = _select_best_email(enriched.business_emails)
+    best_email = _select_best_email(enriched.business_emails, company_domain=enriched.lead.normalized_domain)
     business_email = best_email.email if best_email else ""
     email_source_url = best_email.source_url if best_email else ""
     email_verification_status = best_email.email_verification_status if best_email else "not_checked"
@@ -458,7 +477,7 @@ def build_non_ai_lead_output(
 ) -> LeadOutput:
     """Build an honest, non-fabricated LeadOutput when AI is disabled, dry-run, or quota unavailable."""
     confirmed_dm = _select_best_decision_maker(enriched.decision_makers)
-    best_email = _select_best_email(enriched.business_emails)
+    best_email = _select_best_email(enriched.business_emails, company_domain=enriched.lead.normalized_domain)
 
     breakdown = {
         key: {
