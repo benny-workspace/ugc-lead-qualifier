@@ -72,7 +72,8 @@ def _select_best_email(
         e for e in emails
         if "@" in e.email and e.email.rsplit("@", 1)[1].lower() not in _PLACEHOLDER_EMAIL_DOMAINS
     ]
-    pool = filtered or emails
+    if not filtered:
+        return None
     norm_co = company_domain.lower().removeprefix("www.")
 
     def _priority(rec: ContactEmailRecord) -> tuple[int, int, str]:
@@ -88,7 +89,7 @@ def _select_best_email(
             return (domain_rank, 2, lower)
         return (domain_rank, 3, lower)
 
-    return sorted(pool, key=_priority)[0]
+    return sorted(filtered, key=_priority)[0]
 
 
 def _select_best_decision_maker(
