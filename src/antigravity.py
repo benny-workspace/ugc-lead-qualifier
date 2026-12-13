@@ -233,9 +233,18 @@ async def run_input_config(
     executable: str,
     *,
     apify_tokens_file: Path | None = None,
+    prepare_only: bool = False,
+    import_scores: Path | None = None,
 ) -> None:
-    """Run the full pipeline (Apify scrapers/datasets + enrichment + Antigravity CLI) from an input JSON."""
-    from src.main import run_pipeline
+    """Run the full pipeline (Apify scrapers/datasets + enrichment + Antigravity) from an input JSON.
+
+    Supports both:
+    - Direct CLI execution (`agy` binary on PATH)
+    - Two-step Antigravity-session execution (`--prepare-only`, then `--import-scores`)
+    """
+    from src.exporter import build_run_summary
+    from src.main import _discover, _prefilter, run_pipeline
+    from src.utils import BudgetTracker
 
     raw_input = json.loads(config_file.read_text(encoding="utf-8-sig"))
     if not isinstance(raw_input, dict):
@@ -249,15 +258,173 @@ async def run_input_config(
         file_tokens = load_tokens_file(apify_tokens_file)
         actor_input.apify_tokens = list(dict.fromkeys(actor_input.apify_tokens + file_tokens))
 
-    leads, summary = await run_pipeline(actor_input)
     folder.mkdir(parents=True, exist_ok=True)
-    save(folder / "OUTPUT.csv", render_leads_csv(leads))
-    save(folder / "QUALIFIED_LEADS.csv", render_leads_csv([r for r in leads if r.qualified]))
-    save(folder / "RESULTS.json", json.dumps([r.model_dump(mode="json") for r in leads], ensure_ascii=False, indent=2))
+    discovered_path = folder / "DISCOVERED_LEADS.json"
+    meta_path = folder / "RUN_META.json"
+
+    if not prepare_only and import_scores is None:
+        leads, summary = await run_pipeline(actor_input)
+        save(folder / "OUTPUT.csv", render_leads_csv(leads))
+        save(folder / "QUALIFIED_LEADS.csv", render_leads_csv([r for r in leads if r.qualified]))
+        save(folder / "RESULTS.json", json.dumps([r.model_dump(mode="json") for r in leads], ensure_ascii=False, indent=2))
+        save(folder / "RUN_SUMMARY.json", json.dumps(summary.model_dump(mode="json"), ensure_ascii=False, indent=2))
+        print(
+            f"Completed {len(leads)} companies (provider={actor_input.ai_provider}). "
+            f"Qualified {sum(r.qualified for r in leads)}. Outputs saved in {folder}.",
+            flush=True,
+        )
+        return
+
+    if prepare_only:
+        warnings: list[str] = []
+        invoked_scrapers: list[str] = []
+        if discovered_path.exists() and meta_path.exists():
+            deduped = [CompanyLead.model_validate(item) for item in json.loads(discovered_path.read_text(encoding="utf-8"))]
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            total_raw_records = int(meta.get("total_raw_records", len(deduped)))
+            invoked_scrapers = list(meta.get("invoked_scrapers") or [])
+            warnings = list(meta.get("warnings") or [])
+        else:
+            deduped, total_raw_records = await _discover(actor_input, warnings, invoked_scrapers)
+            save(discovered_path, json.dumps([r.model_dump(mode="json") for r in deduped], ensure_ascii=False, indent=2))
+            save(
+                meta_path,
+                json.dumps(
+                    {
+                        "total_raw_records": total_raw_records,
+                        "deduplicated_records": len(deduped),
+                        "invoked_scrapers": invoked_scrapers,
+                        "warnings": warnings,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+            )
+
+        start = actor_input.company_offset
+        stop = start + actor_input.max_companies
+        target_leads = deduped[start:stop]
+        keys = [hashlib.sha256(lead.model_dump_json().encode()).hexdigest() for lead in target_leads]
+
+        semaphore = asyncio.Semaphore(actor_input.max_concurrency)
+        pending_prompts: list[dict[str, str]] = []
+        completed_count = 0
+
+        async with WebsiteEnricher(max_pages_per_company=actor_input.max_pages_per_company) as enricher:
+            async def _enrich_one(lead: CompanyLead, key: str) -> None:
+                nonlocal completed_count
+                result_path = folder / f"{key}.json"
+                if result_path.exists():
+                    completed_count += 1
+                    return
+                async with semaphore:
+                    evidence_path = folder / f"{key}.evidence.json"
+                    if evidence_path.exists():
+                        enriched = EnrichedCompany.model_validate_json(evidence_path.read_bytes())
+                    else:
+                        enriched = _prefilter(lead, actor_input)
+                        if enriched is None:
+                            pages = await yc_evidence(enricher, lead)
+                            enriched = await enricher.enrich_company(
+                                lead, excluded_companies=actor_input.excluded_companies, dry_run=actor_input.dry_run,
+                            )
+                            enriched.pages_fetched.extend(pages)
+                        save(evidence_path, enriched.model_dump_json())
+
+                    if enriched.icp_excluded or enriched.enrichment_status != "complete":
+                        res = build_non_ai_lead_output(
+                            enriched=enriched,
+                            mode="excluded" if enriched.icp_excluded else "incomplete",
+                            note=enriched.exclusion_reason or "Incomplete website research. Manual review required.",
+                        )
+                        save(result_path, res.model_dump_json())
+                        completed_count += 1
+                    else:
+                        pending_prompts.append({
+                            "key": key,
+                            "company_name": lead.company_name,
+                            "website": enriched.official_website or lead.website,
+                            "prompt": build_gemini_prompt(enriched, actor_input.industry_preferences),
+                        })
+
+            await asyncio.gather(*(_enrich_one(lead, key) for lead, key in zip(target_leads, keys)))
+
+        save(folder / "PENDING_PROMPTS.json", json.dumps(pending_prompts, ensure_ascii=False, indent=2))
+        print(
+            f"Discovered {len(deduped)} unique leads (batch {len(target_leads)}). "
+            f"Prepared {len(pending_prompts)} prompt(s) in {folder / 'PENDING_PROMPTS.json'} "
+            f"({completed_count} pre-resolved/cached).",
+            flush=True,
+        )
+        return
+
+    # --import-scores mode for --input
+    assert import_scores is not None
+    if not discovered_path.exists():
+        raise ValueError(f"Missing {discovered_path}; run --input ... --prepare-only first.")
+    deduped = [CompanyLead.model_validate(item) for item in json.loads(discovered_path.read_text(encoding="utf-8"))]
+    meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
+    start = actor_input.company_offset
+    stop = start + actor_input.max_companies
+    target_leads = deduped[start:stop]
+    keys = [hashlib.sha256(lead.model_dump_json().encode()).hexdigest() for lead in target_leads]
+
+    raw_scores = json.loads(import_scores.read_text(encoding="utf-8-sig"))
+    score_map: dict[str, dict] = {}
+    if isinstance(raw_scores, dict):
+        score_map = {str(k): v for k, v in raw_scores.items()}
+    elif isinstance(raw_scores, list):
+        for entry in raw_scores:
+            if isinstance(entry, dict) and entry.get("key") and isinstance(entry.get("output"), dict):
+                score_map[str(entry["key"])] = entry["output"]
+    else:
+        raise ValueError("Scores JSON must be an object keyed by company key or a list of {key, output}.")
+
+    budget = BudgetTracker(max_estimated_cost_usd=actor_input.max_estimated_cost_usd)
+    results: list[LeadOutput] = []
+    imported = 0
+    for key in keys:
+        result_path = folder / f"{key}.json"
+        if key in score_map:
+            evidence_path = folder / f"{key}.evidence.json"
+            if not evidence_path.exists():
+                raise ValueError(f"Missing cached evidence for key {key}; run --prepare-only first.")
+            enriched = EnrichedCompany.model_validate_json(evidence_path.read_bytes())
+            evaluation = GeminiQualificationOutput.model_validate(score_map[key])
+            res = apply_post_validation_guardrails(
+                enriched=enriched,
+                gemini_out=evaluation,
+                min_qualification_score=actor_input.min_qualification_score,
+            )
+            res.ai_evaluation_mode = "antigravity"
+            save(result_path, res.model_dump_json())
+            budget.api_calls += 1
+            imported += 1
+            results.append(res)
+        elif result_path.exists():
+            results.append(LeadOutput.model_validate_json(result_path.read_bytes()))
+
+    sorted_leads = sort_leads(results)
+    summary = build_run_summary(
+        actor_input=actor_input,
+        leads=sorted_leads,
+        budget=budget,
+        upstream_scrapers_invoked=list(meta.get("invoked_scrapers") or []),
+        total_raw_records=int(meta.get("total_raw_records", len(deduped))),
+        deduplicated_records=len(deduped),
+        skipped_due_to_max_companies=max(0, len(deduped) - stop),
+        skipped_due_to_budget_cap=0,
+        growth_jobs_matched=sum(len(lead.open_growth_jobs) for lead in target_leads),
+        warnings=list(meta.get("warnings") or []),
+        errors=[],
+    )
+    save(folder / "OUTPUT.csv", render_leads_csv(sorted_leads))
+    save(folder / "QUALIFIED_LEADS.csv", render_leads_csv([r for r in sorted_leads if r.qualified]))
+    save(folder / "RESULTS.json", json.dumps([r.model_dump(mode="json") for r in sorted_leads], ensure_ascii=False, indent=2))
     save(folder / "RUN_SUMMARY.json", json.dumps(summary.model_dump(mode="json"), ensure_ascii=False, indent=2))
     print(
-        f"Completed {len(leads)} companies (provider={actor_input.ai_provider}). "
-        f"Qualified {sum(r.qualified for r in leads)}. Outputs saved in {folder}.",
+        f"Imported {imported} evaluation(s). Completed {len(sorted_leads)}/{len(target_leads)}. "
+        f"Qualified {sum(r.qualified for r in sorted_leads)}. Outputs saved in {folder}.",
         flush=True,
     )
 
@@ -282,7 +449,12 @@ if __name__ == "__main__":
     try:
         resolved_exe = str(Path(exe).resolve()) if exe else ""
         if args.input:
-            asyncio.run(run_input_config(args.input, args.output, resolved_exe, apify_tokens_file=args.apify_tokens_file))
+            asyncio.run(run_input_config(
+                args.input, args.output, resolved_exe,
+                apify_tokens_file=args.apify_tokens_file,
+                prepare_only=args.prepare_only,
+                import_scores=args.import_scores,
+            ))
         else:
             asyncio.run(run(
                 args.csv, args.output, args.limit, resolved_exe,

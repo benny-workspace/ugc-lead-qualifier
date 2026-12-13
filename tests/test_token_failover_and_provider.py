@@ -22,6 +22,10 @@ from tests.test_mock_pipeline import MOCK_ROUTES, _FakeGeminiClient
 
 
 def test_resolve_apify_tokens_merges_and_deduplicates_sources(monkeypatch, tmp_path):
+    import os
+    for key in list(os.environ):
+        if key.upper().startswith("APIFY_TOKEN"):
+            monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("APIFY_TOKENS", "apify_api_env1_1234567890, apify_api_env2_1234567890\napify_api_env1_1234567890")
     monkeypatch.setenv("APIFY_TOKEN", "apify_api_single_1234567890")
     monkeypatch.setenv("APIFY_TOKEN_2", "apify_api_num2_1234567890")
@@ -265,3 +269,52 @@ def test_input_schema_json_is_valid():
     assert "aiProvider" in schema["properties"]
     assert "apifyTokens" in schema["properties"]
     assert schema["properties"]["apifyTokens"]["isSecret"] is True
+
+
+def test_input_config_prepare_and_import_roundtrip(tmp_path, monkeypatch):
+    url = "https://pulseai.mock.test"
+    quote = "We reached $1 million ARR."
+    output = _FakeGeminiClient().models.generate_content(model="", contents="PulseAI Wellness").parsed
+    output.revenue_quote = quote
+    output.revenue_url = url
+    output.score_breakdown.evidence_of_ability_to_pay.evidence_type = "confirmed"
+
+    async def research(self, lead, **kwargs):
+        return EnrichedCompany(
+            lead=lead,
+            official_website=url,
+            enrichment_status="complete",
+            us_based_status="confirmed_us",
+            evidence_urls=[url],
+            launch_status_evidence=["Live signup/purchase CTA present"],
+            growth_hiring_signals=["Hiring: Head of Growth"],
+            decision_makers=[{"name": "Maya Lin", "title": "Co-Founder & CEO", "source_url": url}],
+            pages_fetched=[PageSnapshot(url=url, page_type="homepage", status_code=200, text_excerpt=quote)],
+        )
+
+    monkeypatch.setattr(ag.WebsiteEnricher, "enrich_company", research)
+    cfg = tmp_path / "input.json"
+    cfg.write_text(json.dumps({
+        "csvText": f"company_name,website,location\nPulseAI Wellness,{url},USA\n",
+        "maxCompanies": 5,
+    }))
+    out_dir = tmp_path / "out"
+
+    # Step 1: prepare prompts without agy CLI
+    asyncio.run(ag.run_input_config(cfg, out_dir, "", prepare_only=True))
+    prompts = json.loads((out_dir / "PENDING_PROMPTS.json").read_text())
+    assert len(prompts) == 1
+    key = prompts[0]["key"]
+
+    # Step 2: import Antigravity scores -> outputs + summary
+    scores_path = tmp_path / "scores.json"
+    scores_path.write_text(json.dumps({key: output.model_dump()}))
+    asyncio.run(ag.run_input_config(cfg, out_dir, "", import_scores=scores_path))
+
+    qualified = list(csv.DictReader((out_dir / "QUALIFIED_LEADS.csv").open()))
+    assert len(qualified) == 1
+    assert qualified[0]["ai_evaluation_mode"] == "antigravity"
+    assert qualified[0]["qualified"] == "True"
+    summary = json.loads((out_dir / "RUN_SUMMARY.json").read_text())
+    assert summary["ai_provider"] == "antigravity"
+    assert summary["qualified_above_threshold"] == 1

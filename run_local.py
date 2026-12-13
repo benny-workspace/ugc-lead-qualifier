@@ -85,11 +85,11 @@ def main():
             parser.error("Supply --csv with a local CSV file, --yc followed by public company IDs, or --input with a JSON config.")
         req_file = "requirements-local.txt"
         cmd_tail = [str(path), "--limit", str(args.limit)]
-        if args.prepare_only:
-            cmd_tail.append("--prepare-only")
-        if args.import_scores:
-            cmd_tail.extend(["--import-scores", str(args.import_scores.resolve())])
 
+    if args.prepare_only:
+        cmd_tail.append("--prepare-only")
+    if args.import_scores:
+        cmd_tail.extend(["--import-scores", str(args.import_scores.resolve())])
     if args.apify_tokens_file:
         cmd_tail.extend(["--apify-tokens-file", str(args.apify_tokens_file.resolve())])
     if args.output:

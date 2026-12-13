@@ -14,6 +14,7 @@ Supports BOTH:
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 import inspect
 import logging
 import os
@@ -882,6 +883,9 @@ async def _iterate_dataset_items(client: Any, dataset_id: str) -> list[dict[str,
     return [row async for row in dataset.iterate_items(skip_hidden=True) if row]
 
 
+_active_token_pool: ContextVar[ApifyTokenPool | None] = ContextVar("_active_token_pool", default=None)
+
+
 async def _fetch_dataset_items(
     dataset_id: str,
     *,
@@ -891,7 +895,7 @@ async def _fetch_dataset_items(
     if client is not None:
         return await _iterate_dataset_items(client, dataset_id)
 
-    pool = token_pool or ApifyTokenPool(resolve_apify_tokens())
+    pool = token_pool or _active_token_pool.get() or ApifyTokenPool(resolve_apify_tokens())
     candidates = pool.iter_candidates()
     if not candidates:
         if _is_custom_client_factory():
@@ -926,7 +930,7 @@ async def _call_upstream_actor(
     token_pool: ApifyTokenPool | None = None,
 ) -> list[dict[str, Any]]:
     """Use the same client contract locally and on Apify, with automatic multi-token failover."""
-    pool = token_pool or ApifyTokenPool(resolve_apify_tokens())
+    pool = token_pool or _active_token_pool.get() or ApifyTokenPool(resolve_apify_tokens())
     candidates = pool.iter_candidates()
 
     if not candidates:
@@ -988,234 +992,232 @@ async def load_upstream_data(
     leads: list[CompanyLead] = []
     jobs: list[GrowthJobSignal] = []
     token_pool = ApifyTokenPool(resolve_apify_tokens(actor_input.apify_tokens), warnings=warnings)
-
-    def _dataset_kwargs() -> dict[str, Any]:
-        return {"token_pool": token_pool} if token_pool.tokens else {}
-
-    # --- 1A. Existing Apify Datasets (from MCP connectors or prior runs — $0 extra scraping cost) ---
-    if actor_input.yc_companies_dataset_id.strip():
-        ds_id = actor_input.yc_companies_dataset_id.strip()
-        try:
-            items = await _fetch_dataset_items(ds_id, **_dataset_kwargs())
-            for item in items:
-                lead = parse_yc_company_item(item)
-                if lead:
-                    leads.append(lead)
-            logger.info("Loaded %d YC company leads from dataset %s", len(items), ds_id)
-        except Exception as exc:
-            msg = f"Failed to load ycCompaniesDatasetId '{ds_id}': {redact_secrets(str(exc))}"
-            logger.warning(msg)
-            raise RuntimeError(msg) from exc
-
-    if actor_input.yc_jobs_dataset_id.strip():
-        ds_id = actor_input.yc_jobs_dataset_id.strip()
-        try:
-            items = await _fetch_dataset_items(ds_id, **_dataset_kwargs())
-            for item in items:
-                job, job_lead = parse_yc_job_item(item)
-                if job and job.is_growth_role:
-                    jobs.append(job)
-                    if job_lead:
-                        leads.append(job_lead)
-            logger.info("Loaded %d growth jobs from dataset %s", len(jobs), ds_id)
-        except Exception as exc:
-            msg = f"Failed to load ycJobsDatasetId '{ds_id}': {redact_secrets(str(exc))}"
-            logger.warning(msg)
-            raise RuntimeError(msg) from exc
-
-    if actor_input.crunchbase_memo23_dataset_id.strip():
-        ds_id = actor_input.crunchbase_memo23_dataset_id.strip()
-        try:
-            items = await _fetch_dataset_items(ds_id, **_dataset_kwargs())
-            for item in items:
-                lead = parse_crunchbase_memo23_item(item)
-                if lead:
-                    leads.append(lead)
-            logger.info("Loaded %d memo23 Crunchbase leads from dataset %s", len(items), ds_id)
-        except Exception as exc:
-            msg = f"Failed to load crunchbaseMemo23DatasetId '{ds_id}': {redact_secrets(str(exc))}"
-            logger.warning(msg)
-            raise RuntimeError(msg) from exc
-
-    if actor_input.crunchbase_omkar_dataset_id.strip():
-        ds_id = actor_input.crunchbase_omkar_dataset_id.strip()
-        try:
-            items = await _fetch_dataset_items(ds_id, **_dataset_kwargs())
-            for item in items:
-                lead = parse_crunchbase_omkar_item(item)
-                if lead:
-                    leads.append(lead)
-            logger.info("Loaded %d omkar-cloud Crunchbase leads from dataset %s", len(items), ds_id)
-        except Exception as exc:
-            msg = f"Failed to load crunchbaseOmkarDatasetId '{ds_id}': {redact_secrets(str(exc))}"
-            logger.warning(msg)
-            raise RuntimeError(msg) from exc
-
-    if actor_input.product_hunt_dataset_id.strip():
-        ds_id = actor_input.product_hunt_dataset_id.strip()
-        try:
-            items = await _fetch_dataset_items(ds_id, **_dataset_kwargs())
-            for item in items:
-                lead = parse_product_hunt_item(item)
-                if lead:
-                    leads.append(lead)
-            logger.info("Loaded %d Product Hunt leads from dataset %s", len(items), ds_id)
-        except Exception as exc:
-            msg = f"Failed to load productHuntDatasetId '{ds_id}': {redact_secrets(str(exc))}"
-            logger.warning(msg)
-            raise RuntimeError(msg) from exc
-
-    # --- 1B. Optional Live Upstream Execution (skipped in dryRun to protect credits!) ---
-    if actor_input.run_upstream_scrapers:
-        if actor_input.dry_run:
-            warnings.append(
-                "dryRun=true: skipped live upstream Apify scraper calls "
-                f"({YC_COMPANIES_ACTOR_ID}, {YC_JOBS_ACTOR_ID}, {CRUNCHBASE_MEMO23_ACTOR_ID}, "
-                f"{CRUNCHBASE_OMKAR_ACTOR_ID}, {PRODUCT_HUNT_ACTOR_ID}) "
-                "to preserve Apify credits."
-            )
-            return leads, jobs
-
-        actor_kwargs: dict[str, Any] = {"token_pool": token_pool} if token_pool.tokens else {}
-
-        # 1) michael.g/y-combinator-scraper
-        yc_urls = [u.strip() for u in actor_input.yc_directory_urls if u.strip()]
-        if actor_input.run_yc_companies_scraper and yc_urls:
-            companies_input = {
-                "urls": yc_urls,
-                "scrapeFounders": True,
-                "scrapeOpenJobs": False,
-                "maxCompanies": actor_input.yc_scraper_max_companies,
-                "maxConcurrency": min(actor_input.max_concurrency, 3),
-            }
+    pool_token = _active_token_pool.set(token_pool)
+    try:
+        # --- 1A. Existing Apify Datasets (from MCP connectors or prior runs — $0 extra scraping cost) ---
+        if actor_input.yc_companies_dataset_id.strip():
+            ds_id = actor_input.yc_companies_dataset_id.strip()
             try:
-                invoked_scrapers.append(YC_COMPANIES_ACTOR_ID)
-                raw_companies = await _call_upstream_actor(YC_COMPANIES_ACTOR_ID, companies_input, **actor_kwargs)
-                for item in raw_companies:
+                items = await _fetch_dataset_items(ds_id)
+                for item in items:
                     lead = parse_yc_company_item(item)
                     if lead:
                         leads.append(lead)
-                logger.info("Upstream %s returned %d companies", YC_COMPANIES_ACTOR_ID, len(raw_companies))
+                logger.info("Loaded %d YC company leads from dataset %s", len(items), ds_id)
             except Exception as exc:
-                msg = f"Upstream call to {YC_COMPANIES_ACTOR_ID} failed: {redact_secrets(str(exc))}"
+                msg = f"Failed to load ycCompaniesDatasetId '{ds_id}': {redact_secrets(str(exc))}"
                 logger.warning(msg)
                 raise RuntimeError(msg) from exc
 
-        # 2) parsebird/yc-jobs-scraper
-        if actor_input.run_yc_jobs_scraper:
-            jobs_input: dict[str, Any] = {
-                "keywords": actor_input.yc_jobs_keywords or ["growth", "marketing", "ugc", "social"],
-                "roles": ["marketing"],
-                "location": "United States",
-                "includeDescription": False,
-                "maxResults": actor_input.yc_jobs_max_results,
-            }
-            if actor_input.yc_jobs_batches:
-                jobs_input["batches"] = actor_input.yc_jobs_batches
-
+        if actor_input.yc_jobs_dataset_id.strip():
+            ds_id = actor_input.yc_jobs_dataset_id.strip()
             try:
-                invoked_scrapers.append(YC_JOBS_ACTOR_ID)
-                raw_jobs = await _call_upstream_actor(YC_JOBS_ACTOR_ID, jobs_input, **actor_kwargs)
-                for item in raw_jobs:
+                items = await _fetch_dataset_items(ds_id)
+                for item in items:
                     job, job_lead = parse_yc_job_item(item)
                     if job and job.is_growth_role:
                         jobs.append(job)
                         if job_lead:
                             leads.append(job_lead)
-                logger.info("Upstream %s returned %d jobs (%d growth roles)", YC_JOBS_ACTOR_ID, len(raw_jobs), len(jobs))
+                logger.info("Loaded %d growth jobs from dataset %s", len(jobs), ds_id)
             except Exception as exc:
-                msg = f"Upstream call to {YC_JOBS_ACTOR_ID} failed: {redact_secrets(str(exc))}"
+                msg = f"Failed to load ycJobsDatasetId '{ds_id}': {redact_secrets(str(exc))}"
                 logger.warning(msg)
                 raise RuntimeError(msg) from exc
 
-        # 3) memo23/crunchbase-scraper
-        memo23_urls = [u.strip() for u in actor_input.crunchbase_memo23_start_urls if u.strip()]
-        if actor_input.run_crunchbase_memo23 and (memo23_urls or actor_input.crunchbase_memo23_funding_monitor):
-            memo23_input: dict[str, Any] = {}
-            if memo23_urls:
-                memo23_input["startUrls"] = memo23_urls
-            if actor_input.crunchbase_memo23_funding_monitor:
-                memo23_input["fundingMonitor"] = True
-
+        if actor_input.crunchbase_memo23_dataset_id.strip():
+            ds_id = actor_input.crunchbase_memo23_dataset_id.strip()
             try:
-                invoked_scrapers.append(CRUNCHBASE_MEMO23_ACTOR_ID)
-                raw_cb_memo = await _call_upstream_actor(CRUNCHBASE_MEMO23_ACTOR_ID, memo23_input, **actor_kwargs)
-                for item in raw_cb_memo:
+                items = await _fetch_dataset_items(ds_id)
+                for item in items:
                     lead = parse_crunchbase_memo23_item(item)
                     if lead:
                         leads.append(lead)
-                logger.info("Upstream %s returned %d Crunchbase records", CRUNCHBASE_MEMO23_ACTOR_ID, len(raw_cb_memo))
+                logger.info("Loaded %d memo23 Crunchbase leads from dataset %s", len(items), ds_id)
             except Exception as exc:
-                msg = f"Upstream call to {CRUNCHBASE_MEMO23_ACTOR_ID} failed: {redact_secrets(str(exc))}"
+                msg = f"Failed to load crunchbaseMemo23DatasetId '{ds_id}': {redact_secrets(str(exc))}"
                 logger.warning(msg)
                 raise RuntimeError(msg) from exc
 
-        # 4) omkar-cloud/crunchbase-scraper
-        omkar_companies = [c.strip() for c in actor_input.crunchbase_omkar_companies if c.strip()]
-        omkar_industries = [i.strip() for i in actor_input.crunchbase_omkar_industries if i.strip()]
-        omkar_locations = [l.strip() for l in actor_input.crunchbase_omkar_locations if l.strip()]
-        if actor_input.run_crunchbase_omkar and (omkar_companies or omkar_industries):
-            omkar_input: dict[str, Any] = {
-                "maxItems": actor_input.crunchbase_omkar_max_items,
-                "fullCompanyProfiles": actor_input.crunchbase_omkar_full_profiles,
-            }
-            if omkar_companies:
-                omkar_input["companies"] = omkar_companies
-            else:
-                if omkar_industries:
-                    omkar_input["industries"] = omkar_industries
-                if omkar_locations:
-                    omkar_input["locations"] = omkar_locations
-
+        if actor_input.crunchbase_omkar_dataset_id.strip():
+            ds_id = actor_input.crunchbase_omkar_dataset_id.strip()
             try:
-                invoked_scrapers.append(CRUNCHBASE_OMKAR_ACTOR_ID)
-                raw_cb_omkar = await _call_upstream_actor(CRUNCHBASE_OMKAR_ACTOR_ID, omkar_input, **actor_kwargs)
-                for item in raw_cb_omkar:
+                items = await _fetch_dataset_items(ds_id)
+                for item in items:
                     lead = parse_crunchbase_omkar_item(item)
                     if lead:
                         leads.append(lead)
-                logger.info("Upstream %s returned %d Crunchbase records", CRUNCHBASE_OMKAR_ACTOR_ID, len(raw_cb_omkar))
+                logger.info("Loaded %d omkar-cloud Crunchbase leads from dataset %s", len(items), ds_id)
             except Exception as exc:
-                msg = f"Upstream call to {CRUNCHBASE_OMKAR_ACTOR_ID} failed: {redact_secrets(str(exc))}"
+                msg = f"Failed to load crunchbaseOmkarDatasetId '{ds_id}': {redact_secrets(str(exc))}"
                 logger.warning(msg)
                 raise RuntimeError(msg) from exc
 
-        # 5) maximedupre/product-hunt-scraper
-        if actor_input.run_product_hunt:
-            ph_input: dict[str, Any] = {
-                "target": actor_input.product_hunt_target or "weekly",
-                "maxResults": actor_input.product_hunt_max_results,
-                "shouldIncludeTeam": actor_input.product_hunt_include_team,
-                "maxTeamMembersPerProduct": 5,
-                "shouldIncludeMakerEmails": actor_input.product_hunt_include_maker_emails,
-                "shouldIncludeLaunches": False,
-                "shouldIncludeComments": False,
-                "resolveWebsites": True,
-                "shouldIncludePromotedListings": False,
-                "shouldScrapeOnlyFeaturedLaunches": actor_input.product_hunt_only_featured,
-            }
-            if actor_input.product_hunt_start_date.strip():
-                ph_input["startDate"] = actor_input.product_hunt_start_date.strip()
-            if actor_input.product_hunt_end_date.strip():
-                ph_input["endDate"] = actor_input.product_hunt_end_date.strip()
-            ph_urls = [u.strip() for u in actor_input.product_hunt_page_urls if u.strip()]
-            if ph_urls:
-                ph_input["pageUrls"] = ph_urls
-
+        if actor_input.product_hunt_dataset_id.strip():
+            ds_id = actor_input.product_hunt_dataset_id.strip()
             try:
-                invoked_scrapers.append(PRODUCT_HUNT_ACTOR_ID)
-                raw_ph = await _call_upstream_actor(PRODUCT_HUNT_ACTOR_ID, ph_input, **actor_kwargs)
-                for item in raw_ph:
+                items = await _fetch_dataset_items(ds_id)
+                for item in items:
                     lead = parse_product_hunt_item(item)
                     if lead:
                         leads.append(lead)
-                logger.info("Upstream %s returned %d Product Hunt launches", PRODUCT_HUNT_ACTOR_ID, len(raw_ph))
+                logger.info("Loaded %d Product Hunt leads from dataset %s", len(items), ds_id)
             except Exception as exc:
-                msg = f"Upstream call to {PRODUCT_HUNT_ACTOR_ID} failed: {redact_secrets(str(exc))}"
+                msg = f"Failed to load productHuntDatasetId '{ds_id}': {redact_secrets(str(exc))}"
                 logger.warning(msg)
                 raise RuntimeError(msg) from exc
 
-    return leads, jobs
+        # --- 1B. Optional Live Upstream Execution (skipped in dryRun to protect credits!) ---
+        if actor_input.run_upstream_scrapers:
+            if actor_input.dry_run:
+                warnings.append(
+                    "dryRun=true: skipped live upstream Apify scraper calls "
+                    f"({YC_COMPANIES_ACTOR_ID}, {YC_JOBS_ACTOR_ID}, {CRUNCHBASE_MEMO23_ACTOR_ID}, "
+                    f"{CRUNCHBASE_OMKAR_ACTOR_ID}, {PRODUCT_HUNT_ACTOR_ID}) "
+                    "to preserve Apify credits."
+                )
+                return leads, jobs
+
+            # 1) michael.g/y-combinator-scraper
+            yc_urls = [u.strip() for u in actor_input.yc_directory_urls if u.strip()]
+            if actor_input.run_yc_companies_scraper and yc_urls:
+                companies_input = {
+                    "urls": yc_urls,
+                    "scrapeFounders": True,
+                    "scrapeOpenJobs": False,
+                    "maxCompanies": actor_input.yc_scraper_max_companies,
+                    "maxConcurrency": min(actor_input.max_concurrency, 3),
+                }
+                try:
+                    invoked_scrapers.append(YC_COMPANIES_ACTOR_ID)
+                    raw_companies = await _call_upstream_actor(YC_COMPANIES_ACTOR_ID, companies_input)
+                    for item in raw_companies:
+                        lead = parse_yc_company_item(item)
+                        if lead:
+                            leads.append(lead)
+                    logger.info("Upstream %s returned %d companies", YC_COMPANIES_ACTOR_ID, len(raw_companies))
+                except Exception as exc:
+                    msg = f"Upstream call to {YC_COMPANIES_ACTOR_ID} failed: {redact_secrets(str(exc))}"
+                    logger.warning(msg)
+                    raise RuntimeError(msg) from exc
+
+            # 2) parsebird/yc-jobs-scraper
+            if actor_input.run_yc_jobs_scraper:
+                jobs_input: dict[str, Any] = {
+                    "keywords": actor_input.yc_jobs_keywords or ["growth", "marketing", "ugc", "social"],
+                    "roles": ["marketing"],
+                    "location": "United States",
+                    "includeDescription": False,
+                    "maxResults": actor_input.yc_jobs_max_results,
+                }
+                if actor_input.yc_jobs_batches:
+                    jobs_input["batches"] = actor_input.yc_jobs_batches
+
+                try:
+                    invoked_scrapers.append(YC_JOBS_ACTOR_ID)
+                    raw_jobs = await _call_upstream_actor(YC_JOBS_ACTOR_ID, jobs_input)
+                    for item in raw_jobs:
+                        job, job_lead = parse_yc_job_item(item)
+                        if job and job.is_growth_role:
+                            jobs.append(job)
+                            if job_lead:
+                                leads.append(job_lead)
+                    logger.info("Upstream %s returned %d jobs (%d growth roles)", YC_JOBS_ACTOR_ID, len(raw_jobs), len(jobs))
+                except Exception as exc:
+                    msg = f"Upstream call to {YC_JOBS_ACTOR_ID} failed: {redact_secrets(str(exc))}"
+                    logger.warning(msg)
+                    raise RuntimeError(msg) from exc
+
+            # 3) memo23/crunchbase-scraper
+            memo23_urls = [u.strip() for u in actor_input.crunchbase_memo23_start_urls if u.strip()]
+            if actor_input.run_crunchbase_memo23 and (memo23_urls or actor_input.crunchbase_memo23_funding_monitor):
+                memo23_input: dict[str, Any] = {}
+                if memo23_urls:
+                    memo23_input["startUrls"] = memo23_urls
+                if actor_input.crunchbase_memo23_funding_monitor:
+                    memo23_input["fundingMonitor"] = True
+
+                try:
+                    invoked_scrapers.append(CRUNCHBASE_MEMO23_ACTOR_ID)
+                    raw_cb_memo = await _call_upstream_actor(CRUNCHBASE_MEMO23_ACTOR_ID, memo23_input)
+                    for item in raw_cb_memo:
+                        lead = parse_crunchbase_memo23_item(item)
+                        if lead:
+                            leads.append(lead)
+                    logger.info("Upstream %s returned %d Crunchbase records", CRUNCHBASE_MEMO23_ACTOR_ID, len(raw_cb_memo))
+                except Exception as exc:
+                    msg = f"Upstream call to {CRUNCHBASE_MEMO23_ACTOR_ID} failed: {redact_secrets(str(exc))}"
+                    logger.warning(msg)
+                    raise RuntimeError(msg) from exc
+
+            # 4) omkar-cloud/crunchbase-scraper
+            omkar_companies = [c.strip() for c in actor_input.crunchbase_omkar_companies if c.strip()]
+            omkar_industries = [i.strip() for i in actor_input.crunchbase_omkar_industries if i.strip()]
+            omkar_locations = [l.strip() for l in actor_input.crunchbase_omkar_locations if l.strip()]
+            if actor_input.run_crunchbase_omkar and (omkar_companies or omkar_industries):
+                omkar_input: dict[str, Any] = {
+                    "maxItems": actor_input.crunchbase_omkar_max_items,
+                    "fullCompanyProfiles": actor_input.crunchbase_omkar_full_profiles,
+                }
+                if omkar_companies:
+                    omkar_input["companies"] = omkar_companies
+                else:
+                    if omkar_industries:
+                        omkar_input["industries"] = omkar_industries
+                    if omkar_locations:
+                        omkar_input["locations"] = omkar_locations
+
+                try:
+                    invoked_scrapers.append(CRUNCHBASE_OMKAR_ACTOR_ID)
+                    raw_cb_omkar = await _call_upstream_actor(CRUNCHBASE_OMKAR_ACTOR_ID, omkar_input)
+                    for item in raw_cb_omkar:
+                        lead = parse_crunchbase_omkar_item(item)
+                        if lead:
+                            leads.append(lead)
+                    logger.info("Upstream %s returned %d Crunchbase records", CRUNCHBASE_OMKAR_ACTOR_ID, len(raw_cb_omkar))
+                except Exception as exc:
+                    msg = f"Upstream call to {CRUNCHBASE_OMKAR_ACTOR_ID} failed: {redact_secrets(str(exc))}"
+                    logger.warning(msg)
+                    raise RuntimeError(msg) from exc
+
+            # 5) maximedupre/product-hunt-scraper
+            if actor_input.run_product_hunt:
+                ph_input: dict[str, Any] = {
+                    "target": actor_input.product_hunt_target or "weekly",
+                    "maxResults": actor_input.product_hunt_max_results,
+                    "shouldIncludeTeam": actor_input.product_hunt_include_team,
+                    "maxTeamMembersPerProduct": 5,
+                    "shouldIncludeMakerEmails": actor_input.product_hunt_include_maker_emails,
+                    "shouldIncludeLaunches": False,
+                    "shouldIncludeComments": False,
+                    "resolveWebsites": True,
+                    "shouldIncludePromotedListings": False,
+                    "shouldScrapeOnlyFeaturedLaunches": actor_input.product_hunt_only_featured,
+                }
+                if actor_input.product_hunt_start_date.strip():
+                    ph_input["startDate"] = actor_input.product_hunt_start_date.strip()
+                if actor_input.product_hunt_end_date.strip():
+                    ph_input["endDate"] = actor_input.product_hunt_end_date.strip()
+                ph_urls = [u.strip() for u in actor_input.product_hunt_page_urls if u.strip()]
+                if ph_urls:
+                    ph_input["pageUrls"] = ph_urls
+
+                try:
+                    invoked_scrapers.append(PRODUCT_HUNT_ACTOR_ID)
+                    raw_ph = await _call_upstream_actor(PRODUCT_HUNT_ACTOR_ID, ph_input)
+                    for item in raw_ph:
+                        lead = parse_product_hunt_item(item)
+                        if lead:
+                            leads.append(lead)
+                    logger.info("Upstream %s returned %d Product Hunt launches", PRODUCT_HUNT_ACTOR_ID, len(raw_ph))
+                except Exception as exc:
+                    msg = f"Upstream call to {PRODUCT_HUNT_ACTOR_ID} failed: {redact_secrets(str(exc))}"
+                    logger.warning(msg)
+                    raise RuntimeError(msg) from exc
+
+        return leads, jobs
+    finally:
+        _active_token_pool.reset(pool_token)
 
 
 # Backwards-compatible alias
