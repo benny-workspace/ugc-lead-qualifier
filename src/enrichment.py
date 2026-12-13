@@ -571,7 +571,25 @@ class WebsiteEnricher:
 
         # Launch status evidence
         text_lower = visible_text[:10000].lower()
-        if any(p in text_lower for p in ("start free trial", "get started", "sign up free", "try for free", "buy now", "add to cart", "shop now")):
+        if any(
+            p in text_lower
+            for p in (
+                "start free trial",
+                "start for free",
+                "get started",
+                "sign up free",
+                "sign up",
+                "create free account",
+                "try for free",
+                "try free",
+                "get the app",
+                "download the app",
+                "download now",
+                "buy now",
+                "add to cart",
+                "shop now",
+            )
+        ):
             self._add_unique(enriched.launch_status_evidence, f"Live signup/purchase CTA present on {page_url}")
         if any(p in text_lower for p in ("join waitlist", "join the waitlist", "coming soon", "early access only")):
             self._add_unique(enriched.launch_status_evidence, f"Waitlist / coming-soon language found on {page_url}")

@@ -95,7 +95,7 @@ async def yc_evidence(enricher: WebsiteEnricher, lead: CompanyLead) -> list[Page
                 lead.open_growth_jobs.append(GrowthJobSignal(
                     title=title, company_name=lead.company_name, job_url=job_url,
                 ))
-                if len(links) < 3:
+                if len(links) < 6:
                     links.append(job_url)
     return pages
 
