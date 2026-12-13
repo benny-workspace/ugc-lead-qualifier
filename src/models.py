@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Literal
-from pydantic import BaseModel, ConfigDict, Field, computed_field
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator
 
 
 class ActorInput(BaseModel):
@@ -62,6 +63,7 @@ class ActorInput(BaseModel):
     product_hunt_include_maker_emails: bool = Field(default=False, alias="productHuntIncludeMakerEmails")
     product_hunt_only_featured: bool = Field(default=True, alias="productHuntOnlyFeatured")
     product_hunt_dataset_id: str = Field(default="", alias="productHuntDatasetId")
+    apify_tokens: list[str] = Field(default_factory=list, alias="apifyTokens")
 
     # Stage 2: Manual CSV Inputs
     csv_url: str = Field(default="", alias="csvUrl")
@@ -95,11 +97,30 @@ class ActorInput(BaseModel):
     max_concurrency: int = Field(default=2, ge=1, le=10, alias="maxConcurrency")
     max_estimated_cost_usd: float = Field(default=0.50, ge=0.01, alias="maxEstimatedCostUsd")
 
-    # Stage 4: Gemini & Run Modes
+    # Stage 4: AI Provider, Gemini & Run Modes
+    ai_provider: Literal["gemini", "antigravity"] = Field(default="gemini", alias="aiProvider")
+    antigravity_cli: str = Field(default="agy", alias="antigravityCli")
     gemini_model: str = Field(default="gemini-2.5-flash", alias="geminiModel")
     gemini_api_key: str = Field(default="", alias="geminiApiKey")
     disable_ai: bool = Field(default=False, alias="disableAi")
     dry_run: bool = Field(default=False, alias="dryRun")
+
+    @field_validator("apify_tokens", mode="before")
+    @classmethod
+    def _parse_apify_tokens(cls, value: Any) -> list[str]:
+        if value is None or value == "":
+            return []
+        if isinstance(value, str):
+            raw_items = re.split(r"[\s,;]+", value)
+        elif isinstance(value, (list, tuple)):
+            raw_items = []
+            for item in value:
+                if item is None:
+                    continue
+                raw_items.extend(re.split(r"[\s,;]+", str(item)))
+        else:
+            raw_items = [str(value)]
+        return list(dict.fromkeys(tok.strip() for tok in raw_items if tok and tok.strip()))
 
 
 class FounderRecord(BaseModel):
@@ -396,6 +417,7 @@ class RunSummary(BaseModel):
     min_qualification_score: int = 75
     icp_excluded_count: int = 0
     review_required_count: int = 0
+    ai_provider: str = "gemini"
     gemini_model: str = ""
     token_usage: TokenUsage = Field(default_factory=TokenUsage)
     estimated_apify_compute_usd: float = 0.0

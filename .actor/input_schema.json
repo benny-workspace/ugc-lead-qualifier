@@ -230,6 +230,13 @@
       "description": "Optional Apify Dataset ID already produced by maximedupre/product-hunt-scraper. Zero extra scraping cost.",
       "editor": "textfield"
     },
+    "apifyTokens": {
+      "title": "Apify API Tokens (Optional Failover List)",
+      "type": "string",
+      "description": "Optional comma- or newline-separated Apify API tokens for automatic failover when a token reaches its usage limit. Recommended: set APIFY_TOKENS as an environment secret instead. Never logged.",
+      "editor": "textfield",
+      "isSecret": true
+    },
     "csvUrl": {
       "title": "CSV Input URL or Key-Value Store Reference",
       "type": "string",
@@ -353,13 +360,24 @@
       "default": 0.5,
       "minimum": 0.01
     },
+    "aiProvider": {
+      "title": "AI Qualification Provider",
+      "type": "string",
+      "description": "Choose 'gemini' (Gemini Developer API via GEMINI_API_KEY) or 'antigravity' (local signed-in Antigravity CLI, no GEMINI_API_KEY required).",
+      "editor": "select",
+      "enum": [
+        "gemini",
+        "antigravity"
+      ],
+      "default": "gemini",
+      "sectionCaption": "4. AI Provider & Execution Mode"
+    },
     "geminiModel": {
       "title": "Gemini Model Identifier",
       "type": "string",
-      "description": "Exact Gemini model ID to call via google-genai (never silently falls back to a paid model).",
+      "description": "Exact Gemini model ID to call via google-genai when aiProvider='gemini' (never silently falls back to a paid model).",
       "editor": "textfield",
-      "default": "gemini-2.5-flash",
-      "sectionCaption": "4. Gemini AI & Execution Mode"
+      "default": "gemini-2.5-flash"
     },
     "geminiApiKey": {
       "title": "Gemini API Key (Optional Secret Override)",

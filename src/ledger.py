@@ -30,7 +30,7 @@ class Ledger:
         self.settings = settings
         self.hits = 0
         self.policy = digest([
-            "qualification-v2", settings.min_qualification_score, settings.gemini_model,
+            "qualification-v2", settings.min_qualification_score, settings.ai_provider, settings.gemini_model,
             settings.max_pages_per_company, settings.excluded_companies,
             settings.industry_preferences, settings.disable_ai,
         ])
@@ -69,7 +69,7 @@ class Ledger:
         if time.time() - record["saved"] >= self.settings.research_ttl_hours * 3600:
             return None
         result = LeadOutput.model_validate(record["result"])
-        if result.enrichment_status != "complete" or result.ai_evaluation_mode not in {"gemini", "disabled"}:
+        if result.enrichment_status != "complete" or result.ai_evaluation_mode not in {"gemini", "antigravity", "disabled"}:
             return None
         self.hits += 1
         return result

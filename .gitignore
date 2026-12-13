@@ -15,3 +15,5 @@ build/
 
 .venv-local/
 pending.csv
+apify_tokens.txt
+*.tokens.txt

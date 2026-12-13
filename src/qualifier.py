@@ -12,8 +12,10 @@ import asyncio
 import json
 import logging
 import os
+from pathlib import Path
 import re
-from typing import Any
+import shutil
+from typing import Any, Callable
 
 from src.icp import KATIE_ICP_SUMMARY, rank_decision_maker_title
 from src.models import (
@@ -683,3 +685,115 @@ class GeminiQualifier:
             mode="error",
             note=err_notice,
         )
+
+
+class AntigravityQualifier:
+    """Structured qualifier using a signed-in Google Antigravity CLI (`agy`) with no GEMINI_API_KEY."""
+
+    def __init__(
+        self,
+        actor_input: ActorInput,
+        budget_tracker: BudgetTracker,
+        *,
+        cli_runner: Callable[[str], GeminiQualificationOutput] | None = None,
+    ) -> None:
+        self.actor_input = actor_input
+        self.budget = budget_tracker
+        self._cli_runner = cli_runner
+        self._cli_name = (actor_input.antigravity_cli or "agy").strip() or "agy"
+        self.executable = self._resolve_executable(self._cli_name)
+        self.quota_exhausted = False
+        self.quota_notice = ""
+
+    @staticmethod
+    def _resolve_executable(cli_name: str) -> str:
+        found = shutil.which(cli_name)
+        if found:
+            return str(Path(found).resolve())
+        candidate = Path(cli_name)
+        if candidate.is_file():
+            return str(candidate.resolve())
+        return ""
+
+    def is_available(self) -> bool:
+        return self._cli_runner is not None or bool(self.executable)
+
+    def _invoke_sync(self, prompt: str) -> GeminiQualificationOutput:
+        if self._cli_runner is not None:
+            result = self._cli_runner(prompt)
+            if isinstance(result, GeminiQualificationOutput):
+                return result
+            return GeminiQualificationOutput.model_validate(result)
+        from src import antigravity as ag
+
+        return ag.ask_cli(self.executable, prompt)
+
+    async def qualify(self, enriched: EnrichedCompany, warnings: list[str]) -> LeadOutput:
+        """Evaluate an enriched company via Antigravity CLI without ever falling back to GEMINI_API_KEY."""
+        if self.actor_input.dry_run:
+            return build_non_ai_lead_output(
+                enriched=enriched,
+                mode="dry_run",
+                note="Dry-run mode enabled: Antigravity evaluation skipped.",
+            )
+
+        if self.actor_input.disable_ai:
+            return build_non_ai_lead_output(
+                enriched=enriched,
+                mode="disabled",
+                note="AI calls disabled by configuration (disableAi=true); website enrichment and ICP pre-check completed.",
+            )
+
+        if self.quota_exhausted:
+            return build_non_ai_lead_output(
+                enriched=enriched,
+                mode="quota_unavailable",
+                note=self.quota_notice,
+            )
+
+        if not self.is_available():
+            notice = (
+                f"Antigravity CLI ('{self._cli_name}') is not installed or not on PATH. "
+                "Install agy and sign in interactively, or run with disableAi=true."
+            )
+            self.quota_exhausted = True
+            self.quota_notice = notice
+            if notice not in warnings:
+                warnings.append(notice)
+            return build_non_ai_lead_output(
+                enriched=enriched,
+                mode="quota_unavailable",
+                note=notice,
+            )
+
+        prompt = build_gemini_prompt(enriched, self.actor_input.industry_preferences)
+        try:
+            parsed = await asyncio.to_thread(self._invoke_sync, prompt)
+            # Track call count with $0 Gemini Developer API spend (runs via personal Antigravity session)
+            self.budget.api_calls += 1
+            result = apply_post_validation_guardrails(
+                enriched=enriched,
+                gemini_out=parsed,
+                min_qualification_score=self.actor_input.min_qualification_score,
+            )
+            result.ai_evaluation_mode = "antigravity"
+            return result
+        except RuntimeError as exc:
+            notice = f"Antigravity CLI unavailable ({redact_secrets(str(exc))[:200]}). Never falls back to GEMINI_API_KEY."
+            self.quota_exhausted = True
+            self.quota_notice = notice
+            if notice not in warnings:
+                warnings.append(notice)
+            return build_non_ai_lead_output(
+                enriched=enriched,
+                mode="quota_unavailable",
+                note=notice,
+            )
+        except Exception as exc:
+            err_notice = f"Antigravity evaluation failed: {redact_secrets(str(exc))[:220]}"
+            logger.warning(err_notice)
+            return build_non_ai_lead_output(
+                enriched=enriched,
+                mode="error",
+                note=err_notice,
+            )

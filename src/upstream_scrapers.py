@@ -14,6 +14,7 @@ Supports BOTH:
 
 from __future__ import annotations
 
+import inspect
 import logging
 import os
 import re
@@ -724,34 +725,250 @@ def attach_growth_jobs_to_leads(
     return matched_count
 
 
-def _apify_client():
+_APIFY_FAILOVER_TYPES: frozenset[str] = frozenset({
+    "monthly-usage-hard-limit-exceeded",
+    "user-or-token-not-found",
+    "token-not-found",
+    "rate-limit-exceeded",
+    "not-enough-usage",
+    "actor-is-not-rented",
+    "platform-feature-disabled",
+})
+_APIFY_FAILOVER_PHRASES: tuple[str, ...] = (
+    "monthly usage",
+    "hard limit",
+    "usage limit",
+    "limit exceeded",
+    "limit reached",
+    "quota",
+    "insufficient",
+    "not enough",
+    "payment required",
+    "rate limit",
+    "too many requests",
+    "invalid token",
+    "token not found",
+    "user-or-token-not-found",
+    "free plan",
+    "actor-is-not-rented",
+)
+
+
+def _split_token_string(raw: str) -> list[str]:
+    if not raw or not raw.strip():
+        return []
+    return [tok.strip() for tok in re.split(r"[\s,;]+", raw) if tok and tok.strip()]
+
+
+def resolve_apify_tokens(extra_tokens: list[str] | None = None) -> list[str]:
+    """Collect deduplicated Apify API tokens from input and environment variables.
+
+    Supported sources (in priority order):
+    - extra_tokens (e.g. ActorInput.apify_tokens)
+    - APIFY_TOKENS (comma, semicolon, newline, or whitespace separated)
+    - APIFY_TOKEN (single token, or comma/newline separated)
+    - APIFY_TOKEN_1, APIFY_TOKEN_2, ... (sorted numerically)
+    """
+    candidates: list[str] = []
+    if extra_tokens:
+        for tok in extra_tokens:
+            candidates.extend(_split_token_string(str(tok)))
+
+    candidates.extend(_split_token_string(os.getenv("APIFY_TOKENS", "")))
+    candidates.extend(_split_token_string(os.getenv("APIFY_TOKEN", "")))
+
+    numbered: list[tuple[int, str]] = []
+    for key, val in os.environ.items():
+        match = re.match(r"^APIFY_TOKEN_(\d+)$", key)
+        if match and val and val.strip():
+            numbered.append((int(match.group(1)), val))
+    for _idx, val in sorted(numbered, key=lambda pair: pair[0]):
+        candidates.extend(_split_token_string(val))
+
+    return list(dict.fromkeys(candidates))
+
+
+def is_apify_quota_or_auth_error(exc: Exception) -> bool:
+    """Return True if an Apify error indicates quota/usage exhaustion, rate limiting, or invalid token."""
+    status_code = getattr(exc, "status_code", None)
+    err_type = str(getattr(exc, "type", "") or "").lower()
+    message = str(exc).lower()
+
+    if status_code in {401, 402, 429}:
+        return True
+    if err_type in _APIFY_FAILOVER_TYPES:
+        return True
+    if status_code == 403 and any(p in message for p in _APIFY_FAILOVER_PHRASES + ("forbidden", "limit", "credit")):
+        return True
+    if any(p in message for p in _APIFY_FAILOVER_PHRASES):
+        return True
+    return False
+
+
+def _is_dataset_access_error(exc: Exception) -> bool:
+    status_code = getattr(exc, "status_code", None)
+    if status_code in {403, 404}:
+        return True
+    msg = str(exc).lower()
+    return "not found" in msg or "404" in msg or "403" in msg
+
+
+class ApifyTokenPool:
+    """Manages ordered failover across multiple Apify API tokens without ever logging secrets."""
+
+    def __init__(self, tokens: list[str], warnings: list[str] | None = None) -> None:
+        self.tokens: list[str] = list(dict.fromkeys(t.strip() for t in tokens if t and t.strip()))
+        self.exhausted: set[str] = set()
+        self.active_index: int = 0
+        self.warnings: list[str] = warnings if warnings is not None else []
+
+    def iter_candidates(self) -> list[tuple[int, str]]:
+        if not self.tokens:
+            return []
+        ordered = list(range(self.active_index, len(self.tokens))) + list(range(0, self.active_index))
+        return [(idx, self.tokens[idx]) for idx in ordered if self.tokens[idx] not in self.exhausted]
+
+    def mark_active(self, index: int) -> None:
+        self.active_index = index
+
+    def mark_exhausted(self, index: int, token: str, reason: str) -> None:
+        self.exhausted.add(token)
+        remaining = [i for i, t in enumerate(self.tokens) if t not in self.exhausted]
+        safe_reason = redact_secrets(reason)[:140]
+        if remaining:
+            self.active_index = remaining[0]
+            msg = (
+                f"Apify token #{index + 1} exhausted/unavailable ({safe_reason}); "
+                f"switching to token #{self.active_index + 1} of {len(self.tokens)}."
+            )
+        else:
+            msg = f"All {len(self.tokens)} configured Apify token(s) exhausted/unavailable ({safe_reason})."
+        logger.warning(msg)
+        if msg not in self.warnings:
+            self.warnings.append(msg)
+
+
+def _default_apify_client(token: str | None = None):
     from apify_client import ApifyClientAsync
 
-    token = os.getenv("APIFY_TOKEN", "").strip()
-    if not token:
-        raise RuntimeError("APIFY_TOKEN is required for upstream Actors and datasets.")
-    return ApifyClientAsync(token=token)
+    resolved = (token or "").strip()
+    if not resolved:
+        tokens = resolve_apify_tokens()
+        if not tokens:
+            raise RuntimeError("APIFY_TOKEN or APIFY_TOKENS is required for upstream Actors and datasets.")
+        resolved = tokens[0]
+    return ApifyClientAsync(token=resolved)
 
 
-async def _fetch_dataset_items(dataset_id: str) -> list[dict[str, Any]]:
-    dataset = _apify_client().dataset(dataset_id)
+_apify_client = _default_apify_client
+
+
+def _build_client(token: str | None = None):
+    if _apify_client is _default_apify_client:
+        return _default_apify_client(token)
+    params = inspect.signature(_apify_client).parameters
+    if params:
+        return _apify_client(token)
+    return _apify_client()
+
+
+def _is_custom_client_factory() -> bool:
+    return _apify_client is not _default_apify_client
+
+
+async def _iterate_dataset_items(client: Any, dataset_id: str) -> list[dict[str, Any]]:
+    dataset = client.dataset(dataset_id)
     # Paginate before deduplication. Empty rows must not affect page offsets.
     return [row async for row in dataset.iterate_items(skip_hidden=True) if row]
+
+
+async def _fetch_dataset_items(
+    dataset_id: str,
+    *,
+    client: Any = None,
+    token_pool: ApifyTokenPool | None = None,
+) -> list[dict[str, Any]]:
+    if client is not None:
+        return await _iterate_dataset_items(client, dataset_id)
+
+    pool = token_pool or ApifyTokenPool(resolve_apify_tokens())
+    candidates = pool.iter_candidates()
+    if not candidates:
+        if _is_custom_client_factory():
+            return await _iterate_dataset_items(_build_client(None), dataset_id)
+        raise RuntimeError("APIFY_TOKEN or APIFY_TOKENS is required for upstream Actors and datasets.")
+
+    last_exc: Exception | None = None
+    for idx, token in candidates:
+        try:
+            items = await _iterate_dataset_items(_build_client(token), dataset_id)
+            pool.mark_active(idx)
+            return items
+        except Exception as exc:
+            last_exc = exc
+            if is_apify_quota_or_auth_error(exc):
+                pool.mark_exhausted(idx, token, str(exc))
+                continue
+            if _is_dataset_access_error(exc) and len(candidates) > 1:
+                logger.info("Dataset %s not accessible with Apify token #%d; trying next token.", dataset_id, idx + 1)
+                continue
+            raise
+
+    assert last_exc is not None
+    raise last_exc
 
 
 async def _call_upstream_actor(
     actor_id: str,
     run_input: dict[str, Any],
     timeout_secs: int = 180,
+    *,
+    token_pool: ApifyTokenPool | None = None,
 ) -> list[dict[str, Any]]:
-    """Use the same client contract locally and on Apify."""
-    run = await _apify_client().actor(actor_id).call(
-        run_input=run_input, timeout_secs=timeout_secs,
-    )
-    if not run or run.get("status") != "SUCCEEDED" or not run.get("defaultDatasetId"):
-        status = run.get("status") if run else "missing run"
-        raise RuntimeError(f"Upstream Actor {actor_id} returned no usable dataset (status={status}).")
-    return await _fetch_dataset_items(run["defaultDatasetId"])
+    """Use the same client contract locally and on Apify, with automatic multi-token failover."""
+    pool = token_pool or ApifyTokenPool(resolve_apify_tokens())
+    candidates = pool.iter_candidates()
+
+    if not candidates:
+        if _is_custom_client_factory():
+            client = _build_client(None)
+            run = await client.actor(actor_id).call(run_input=run_input, timeout_secs=timeout_secs)
+            if not run or run.get("status") != "SUCCEEDED" or not run.get("defaultDatasetId"):
+                status = run.get("status") if run else "missing run"
+                raise RuntimeError(f"Upstream Actor {actor_id} returned no usable dataset (status={status}).")
+            return await _fetch_dataset_items(run["defaultDatasetId"], client=client)
+        raise RuntimeError("APIFY_TOKEN or APIFY_TOKENS is required for upstream Actors and datasets.")
+
+    last_exc: Exception | None = None
+    for idx, token in candidates:
+        client = _build_client(token)
+        try:
+            run = await client.actor(actor_id).call(run_input=run_input, timeout_secs=timeout_secs)
+            if not run or run.get("status") != "SUCCEEDED" or not run.get("defaultDatasetId"):
+                status = run.get("status") if run else "missing run"
+                status_msg = str((run or {}).get("statusMessage") or "")
+                err = RuntimeError(
+                    f"Upstream Actor {actor_id} returned no usable dataset (status={status}"
+                    + (f", message={redact_secrets(status_msg)}" if status_msg else "")
+                    + ")."
+                )
+                if status_msg and any(p in status_msg.lower() for p in _APIFY_FAILOVER_PHRASES + ("memory limit",)):
+                    last_exc = err
+                    pool.mark_exhausted(idx, token, status_msg)
+                    continue
+                raise err
+            pool.mark_active(idx)
+            # Read the Actor's output dataset using the same token/account that ran it
+            return await _fetch_dataset_items(run["defaultDatasetId"], client=client)
+        except Exception as exc:
+            last_exc = exc
+            if is_apify_quota_or_auth_error(exc):
+                pool.mark_exhausted(idx, token, str(exc))
+                continue
+            raise
+
+    assert last_exc is not None
+    raise last_exc
 
 
 async def load_upstream_data(
@@ -770,12 +987,16 @@ async def load_upstream_data(
     """
     leads: list[CompanyLead] = []
     jobs: list[GrowthJobSignal] = []
+    token_pool = ApifyTokenPool(resolve_apify_tokens(actor_input.apify_tokens), warnings=warnings)
+
+    def _dataset_kwargs() -> dict[str, Any]:
+        return {"token_pool": token_pool} if token_pool.tokens else {}
 
     # --- 1A. Existing Apify Datasets (from MCP connectors or prior runs — $0 extra scraping cost) ---
     if actor_input.yc_companies_dataset_id.strip():
         ds_id = actor_input.yc_companies_dataset_id.strip()
         try:
-            items = await _fetch_dataset_items(ds_id)
+            items = await _fetch_dataset_items(ds_id, **_dataset_kwargs())
             for item in items:
                 lead = parse_yc_company_item(item)
                 if lead:
@@ -789,7 +1010,7 @@ async def load_upstream_data(
     if actor_input.yc_jobs_dataset_id.strip():
         ds_id = actor_input.yc_jobs_dataset_id.strip()
         try:
-            items = await _fetch_dataset_items(ds_id)
+            items = await _fetch_dataset_items(ds_id, **_dataset_kwargs())
             for item in items:
                 job, job_lead = parse_yc_job_item(item)
                 if job and job.is_growth_role:
@@ -805,7 +1026,7 @@ async def load_upstream_data(
     if actor_input.crunchbase_memo23_dataset_id.strip():
         ds_id = actor_input.crunchbase_memo23_dataset_id.strip()
         try:
-            items = await _fetch_dataset_items(ds_id)
+            items = await _fetch_dataset_items(ds_id, **_dataset_kwargs())
             for item in items:
                 lead = parse_crunchbase_memo23_item(item)
                 if lead:
@@ -819,7 +1040,7 @@ async def load_upstream_data(
     if actor_input.crunchbase_omkar_dataset_id.strip():
         ds_id = actor_input.crunchbase_omkar_dataset_id.strip()
         try:
-            items = await _fetch_dataset_items(ds_id)
+            items = await _fetch_dataset_items(ds_id, **_dataset_kwargs())
             for item in items:
                 lead = parse_crunchbase_omkar_item(item)
                 if lead:
@@ -833,7 +1054,7 @@ async def load_upstream_data(
     if actor_input.product_hunt_dataset_id.strip():
         ds_id = actor_input.product_hunt_dataset_id.strip()
         try:
-            items = await _fetch_dataset_items(ds_id)
+            items = await _fetch_dataset_items(ds_id, **_dataset_kwargs())
             for item in items:
                 lead = parse_product_hunt_item(item)
                 if lead:
@@ -855,6 +1076,8 @@ async def load_upstream_data(
             )
             return leads, jobs
 
+        actor_kwargs: dict[str, Any] = {"token_pool": token_pool} if token_pool.tokens else {}
+
         # 1) michael.g/y-combinator-scraper
         yc_urls = [u.strip() for u in actor_input.yc_directory_urls if u.strip()]
         if actor_input.run_yc_companies_scraper and yc_urls:
@@ -867,7 +1090,7 @@ async def load_upstream_data(
             }
             try:
                 invoked_scrapers.append(YC_COMPANIES_ACTOR_ID)
-                raw_companies = await _call_upstream_actor(YC_COMPANIES_ACTOR_ID, companies_input)
+                raw_companies = await _call_upstream_actor(YC_COMPANIES_ACTOR_ID, companies_input, **actor_kwargs)
                 for item in raw_companies:
                     lead = parse_yc_company_item(item)
                     if lead:
@@ -892,7 +1115,7 @@ async def load_upstream_data(
 
             try:
                 invoked_scrapers.append(YC_JOBS_ACTOR_ID)
-                raw_jobs = await _call_upstream_actor(YC_JOBS_ACTOR_ID, jobs_input)
+                raw_jobs = await _call_upstream_actor(YC_JOBS_ACTOR_ID, jobs_input, **actor_kwargs)
                 for item in raw_jobs:
                     job, job_lead = parse_yc_job_item(item)
                     if job and job.is_growth_role:
@@ -916,7 +1139,7 @@ async def load_upstream_data(
 
             try:
                 invoked_scrapers.append(CRUNCHBASE_MEMO23_ACTOR_ID)
-                raw_cb_memo = await _call_upstream_actor(CRUNCHBASE_MEMO23_ACTOR_ID, memo23_input)
+                raw_cb_memo = await _call_upstream_actor(CRUNCHBASE_MEMO23_ACTOR_ID, memo23_input, **actor_kwargs)
                 for item in raw_cb_memo:
                     lead = parse_crunchbase_memo23_item(item)
                     if lead:
@@ -946,7 +1169,7 @@ async def load_upstream_data(
 
             try:
                 invoked_scrapers.append(CRUNCHBASE_OMKAR_ACTOR_ID)
-                raw_cb_omkar = await _call_upstream_actor(CRUNCHBASE_OMKAR_ACTOR_ID, omkar_input)
+                raw_cb_omkar = await _call_upstream_actor(CRUNCHBASE_OMKAR_ACTOR_ID, omkar_input, **actor_kwargs)
                 for item in raw_cb_omkar:
                     lead = parse_crunchbase_omkar_item(item)
                     if lead:
@@ -981,7 +1204,7 @@ async def load_upstream_data(
 
             try:
                 invoked_scrapers.append(PRODUCT_HUNT_ACTOR_ID)
-                raw_ph = await _call_upstream_actor(PRODUCT_HUNT_ACTOR_ID, ph_input)
+                raw_ph = await _call_upstream_actor(PRODUCT_HUNT_ACTOR_ID, ph_input, **actor_kwargs)
                 for item in raw_ph:
                     lead = parse_product_hunt_item(item)
                     if lead:

@@ -168,9 +168,14 @@ pip install -r requirements.txt pytest
 ### Set Environment Variables Securely (Never Hardcode Keys)
 ```powershell
 # PowerShell
-$env:GEMINI_API_KEY = "your-gemini-api-key"
-$env:APIFY_TOKEN    = "your-apify-api-token"   # Only needed for upstream YC scrapers / Apify datasets
+$env:GEMINI_API_KEY = "your-gemini-api-key"       # Omit when running with aiProvider="antigravity" (Antigravity CLI)
+$env:APIFY_TOKEN    = "your-apify-api-token"      # Single Apify token for upstream scrapers / datasets
+$env:APIFY_TOKENS   = "tok1,tok2,tok3"            # Optional: multiple fallback Apify tokens (or APIFY_TOKEN_1, APIFY_TOKEN_2, ...)
 ```
+
+> **Antigravity CLI (`aiProvider: "antigravity"`) & Apify Token Failover:**
+> - To score leads with your signed-in Antigravity CLI (`agy`) instead of a `GEMINI_API_KEY`, set `"aiProvider": "antigravity"` in input JSON or run `python3 run_local.py --input path/to/input.json` (see [ANTIGRAVITY.md](ANTIGRAVITY.md)).
+> - To automatically fail over across multiple Apify accounts when one hits its usage limit, set `APIFY_TOKENS` (comma/newline separated), `APIFY_TOKEN_1` / `APIFY_TOKEN_2` / ..., or pass `--apify-tokens-file apify_tokens.txt` (gitignored). Tokens are never logged or committed.
 
 ### Run Unit & 3-Company End-to-End Mock Pipeline Tests
 ```bash

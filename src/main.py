@@ -20,7 +20,7 @@ from src.ledger import Ledger
 from src.enrichment import WebsiteEnricher
 from src.exporter import build_run_summary, export_to_apify, sort_leads
 from src.models import ActorInput, CompanyLead, EnrichedCompany, GrowthJobSignal, LeadOutput, RunSummary
-from src.qualifier import GeminiQualifier, RUBRIC_MAX_SCORES, build_non_ai_lead_output
+from src.qualifier import AntigravityQualifier, GeminiQualifier, RUBRIC_MAX_SCORES, build_non_ai_lead_output
 from src.upstream_scrapers import attach_growth_jobs_to_leads, load_upstream_data
 from src.utils import BudgetTracker, redact_secrets, utc_now_iso
 
@@ -137,16 +137,29 @@ async def run_pipeline(
     store: Any = None,
     http_client: httpx.AsyncClient | None = None,
     genai_client: Any | None = None,
+    antigravity_runner: Any | None = None,
     per_domain_delay_secs: float = 0.5,
     respect_robots: bool = True,
 ) -> tuple[list[LeadOutput], RunSummary]:
-    """Run the full Scrape-First / CSV -> Enrichment -> Gemini Qualification -> Sort pipeline."""
+    """Run the full Scrape-First / CSV -> Enrichment -> AI Qualification (Gemini or Antigravity) -> Sort pipeline."""
     if actor_input.company_offset and actor_input.run_upstream_scrapers:
         raise ValueError("companyOffset requires stable inputs. Reuse dataset IDs and disable live scrapers.")
     budget = BudgetTracker(max_estimated_cost_usd=actor_input.max_estimated_cost_usd)
-    qualifier = GeminiQualifier(actor_input, budget, genai_client=genai_client)
-    if not (actor_input.disable_ai or actor_input.dry_run or genai_client or qualifier.api_key):
-        raise ValueError("Configure GEMINI_API_KEY before discovery or explicitly set disableAi=true.")
+    use_antigravity = actor_input.ai_provider == "antigravity" and genai_client is None
+    if use_antigravity:
+        qualifier: Any = AntigravityQualifier(actor_input, budget, cli_runner=antigravity_runner)
+        if not (actor_input.disable_ai or actor_input.dry_run or qualifier.is_available()):
+            raise ValueError(
+                f"Antigravity CLI ('{actor_input.antigravity_cli}') was not found on PATH. "
+                "Install and sign in with agy, or switch aiProvider='gemini' / disableAi=true."
+            )
+    else:
+        qualifier = GeminiQualifier(actor_input, budget, genai_client=genai_client)
+        if not (actor_input.disable_ai or actor_input.dry_run or genai_client or qualifier.api_key):
+            raise ValueError(
+                "Configure GEMINI_API_KEY before discovery, set aiProvider='antigravity' to use Antigravity CLI, "
+                "or explicitly set disableAi=true."
+            )
     warnings: list[str] = []
     errors: list[str] = []
     invoked_scrapers: list[str] = []
@@ -270,8 +283,9 @@ async def main() -> None:
             raise
 
         Actor.log.info(
-            "Starting ugc-lead-qualifier | maxCompanies=%d | minScore=%d | maxPages=%d | "
+            "Starting ugc-lead-qualifier | aiProvider=%s | maxCompanies=%d | minScore=%d | maxPages=%d | "
             "concurrency=%d | runUpstreamScrapers=%s | disableAi=%s | dryRun=%s | model=%s",
+            actor_input.ai_provider,
             actor_input.max_companies,
             actor_input.min_qualification_score,
             actor_input.max_pages_per_company,

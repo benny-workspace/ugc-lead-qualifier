@@ -32,4 +32,29 @@ py -3 -m venv .venv
 - Repeat the last command with --limit 20 to process the next 20. Keep the same input file and folder. Completed rows are keyed by their input data. Close spreadsheets before rerunning. Use --output storage/fresh for a new research pass. Run one instance at a time.
 - If authentication, quota or response validation fails, completed rows remain on disk. Check `agy usage`, resolve the issue, and repeat the command. The pending company's cached evidence is reused. The runner never switches to an API key.
 
+## Full pipeline with Apify scrapers & multiple Apify tokens
+
+You can also run the full pipeline (including upstream YC, YC Jobs, Crunchbase, and Product Hunt Apify scrapers or Apify Dataset IDs) using Antigravity instead of `GEMINI_API_KEY`:
+
+1. Set `"aiProvider": "antigravity"` in your input JSON (or pass it to `--input`, which defaults to `aiProvider: "antigravity"`).
+2. Provide one or more Apify API tokens via environment variables or a local gitignored tokens file (`apify_tokens.txt`, one token per line or comma-separated). If one token hits its usage/quota limit (`402`, `429`, or monthly usage hard limit), the client automatically fails over to the next token for subsequent calls:
+
+```sh
+# macOS / Linux (comma- or newline-separated, or APIFY_TOKEN_1 / APIFY_TOKEN_2 ...)
+export APIFY_TOKENS="apify_api_first,apify_api_second,apify_api_third"
+python3 run_local.py --input storage/input.json --output storage/antigravity
+```
+
+```powershell
+# Windows PowerShell (or pass --apify-tokens-file apify_tokens.txt)
+$env:APIFY_TOKENS = "apify_api_first,apify_api_second,apify_api_third"
+py -3 run_local.py --input storage\input.json --apify-tokens-file apify_tokens.txt --output storage\antigravity
+```
+
+Never commit `apify_tokens.txt` or raw API keys to git (they are listed in `.gitignore` and redacted from logs/warnings).
+
+## Prepare / import mode (without local `agy` binary)
+
+If you are enriching evidence in a headless environment and evaluating prompts inside an Antigravity session, run `--prepare-only` to save `*.evidence.json` and `PENDING_PROMPTS.json`, then run `--import-scores scores.json` to apply all post-validation guardrails and export `OUTPUT.csv` and `QUALIFIED_LEADS.csv`.
+
 [Headless mode](https://antigravity.google/docs/cli/headless/) · [Subscription limits](https://antigravity.google/docs/plans/)
